@@ -27,7 +27,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -134,11 +134,115 @@ MODES = {
     "Ausschalten":        dict(range=0.22, aggr=0.60, super=True, tap=(0.60, 0.65)),
 }
 
+# Brawler-Klassen -> (Kampfdistanz, Aggressivität).  Nur Richtwerte.
+CLASS_PROFILES = {
+    "Damage Dealer": (0.22, 0.50),
+    "Tank":          (0.14, 0.85),
+    "Assassin":      (0.12, 0.90),
+    "Sniper":        (0.34, 0.30),
+    "Marksman":      (0.30, 0.35),
+    "Artillery":     (0.32, 0.30),
+    "Thrower":       (0.30, 0.35),
+    "Controller":    (0.26, 0.45),
+    "Support":       (0.24, 0.40),
+}
+
+
+def profile_for(mode_name, brawler_class):
+    """Kampfdistanz und Aggressivität aus Modus und (optional) Brawler-Klasse."""
+    p = MODES.get(mode_name, MODES[DEFAULT_MODE])
+    cp = CLASS_PROFILES.get(brawler_class or "")
+    if cp:
+        return cp[0], (p["aggr"] + cp[1]) / 2
+    return p["range"], p["aggr"]
+
+
+BRAWLER_API = "https://api.brawlify.com/v1/brawlers"
+BRAWLER_IMG = "https://cdn.brawlify.com/brawlers/borderless/{id}.png"
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+IMG_DIR = os.path.join(CACHE_DIR, "brawler")
+BRAWLER_CACHE = os.path.join(CACHE_DIR, "brawlers.json")
+
+
+def parse_brawlers(data):
+    """Liest die Brawlify-Antwort. Tolerant gegenüber kleinen Formatänderungen."""
+    items = data.get("list") if isinstance(data, dict) else data
+    if items is None and isinstance(data, dict):
+        items = data.get("items") or data.get("brawlers")
+    out = []
+    for b in items or []:
+        try:
+            bid = int(b["id"])
+            name = str(b["name"]).strip().title()
+        except (KeyError, TypeError, ValueError):
+            continue
+        cls = b.get("class")
+        cname = cls.get("name", "") if isinstance(cls, dict) else (cls if isinstance(cls, str) else "")
+        urls = [BRAWLER_IMG.format(id=bid)]
+        for k in ("imageUrl3", "imageUrl2", "imageUrl"):
+            u = b.get(k)
+            if isinstance(u, str) and u.startswith("https://") and u not in urls:
+                urls.append(u)
+        out.append(dict(id=bid, name=name, cls=cname, urls=urls))
+    out.sort(key=lambda x: x["name"].lower())
+    return out
+
+
+def load_brawlers(force_online=False):
+    """Liste aus dem Internet laden (und speichern); sonst die zuletzt gespeicherte nehmen.
+    Gibt (Liste, 'online'|'cache'|'none') zurück."""
+    try:
+        req = urllib.request.Request(BRAWLER_API, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read().decode("utf-8")
+        lst = parse_brawlers(json.loads(raw))
+        if lst:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            with open(BRAWLER_CACHE, "w", encoding="utf-8") as f:
+                json.dump(lst, f, ensure_ascii=False)
+            return lst, "online"
+    except Exception:
+        pass
+    try:
+        with open(BRAWLER_CACHE, "r", encoding="utf-8") as f:
+            lst = json.load(f)
+        if lst:
+            return lst, "cache"
+    except Exception:
+        pass
+    return [], "none"
+
+
+def brawler_image_path(b):
+    return os.path.join(IMG_DIR, f"{b['id']}.png")
+
+
+def ensure_brawler_image(b):
+    """Stellt sicher, dass das Bild lokal liegt (PNG). Gibt den Pfad oder None zurück."""
+    path = brawler_image_path(b)
+    if os.path.exists(path) and os.path.getsize(path) > 100:
+        return path
+    os.makedirs(IMG_DIR, exist_ok=True)
+    for u in b.get("urls", []):
+        try:
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = r.read()
+            if data[:8] == b"\x89PNG\r\n\x1a\n":      # Tk kann hier nur PNG anzeigen
+                with open(path, "wb") as f:
+                    f.write(data)
+                return path
+        except Exception:
+            continue
+    return None
+
+
 DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/version.json"
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
 DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         super=True, update_url=DEFAULT_UPDATE_URL, auto_update=True,
-                        auto_start=True, adb_path="")
+                        auto_start=True, adb_path="",
+                        brawler_id=0, brawler_name="", brawler_class="")
 
 
 def load_settings():
@@ -330,6 +434,7 @@ class Bot:
         self.running = False
         self.paused = False
         self.serial_cb = None
+        self.brawler_class = ""
         self.use_super = True
         self.mode = DEFAULT_MODE
         self.range_frac = 0.22
@@ -346,8 +451,7 @@ class Bot:
     def apply_mode(self, name):
         p = MODES.get(name, MODES[DEFAULT_MODE])
         self.mode = name
-        self.range_frac = p["range"]
-        self.aggr = p["aggr"]
+        self.range_frac, self.aggr = profile_for(name, self.brawler_class)
         self.use_super = p["super"]
 
     def get_state(self, img):
@@ -596,7 +700,7 @@ class App(tk.Tk):
             self.iconbitmap(os.path.join(os.path.dirname(os.path.abspath(__file__)), "jason_ai.ico"))
         except Exception:
             pass
-        self.geometry("520x560")
+        self.geometry("560x640")
         self.cfg = load_settings()
         self.adb_custom = self.cfg.get("adb_path", "")
         set_adb_path(self.adb_custom)
@@ -607,6 +711,13 @@ class App(tk.Tk):
         mode = self.cfg["mode"] if self.cfg["mode"] in MODES else DEFAULT_MODE
         self.mode_var = tk.StringVar(value=mode)
         self.dist = tk.DoubleVar(value=self.cfg["range"])
+        self.brawler_id = self.cfg.get("brawler_id", 0)
+        self.brawler_name = self.cfg.get("brawler_name", "")
+        self.brawler_class = self.cfg.get("brawler_class", "")
+        self.brawlers = []
+        self.b_buttons = {}
+        self.b_images = {}
+        self.b_loading = False
         self.sup = tk.BooleanVar(value=self.cfg["super"])
         self.update_url = tk.StringVar(value=self.cfg["update_url"])
         self.auto_update = tk.BooleanVar(value=self.cfg["auto_update"])
@@ -617,7 +728,7 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(500, self.refresh)
         if self.auto_update.get() and self.update_url.get():
-            threading.Thread(target=self.check_updates, args=(True,), daemon=True).start()
+            self.after(1200, lambda: self.start_update_check(True))   # erst wenn das Fenster läuft
 
     # ---- Menü -------------------------------------------------------------
     def build_menu(self):
@@ -646,8 +757,7 @@ class App(tk.Tk):
         mb.add_cascade(label="Status", menu=m_stat)
 
         m_up = tk.Menu(mb, tearoff=0)
-        m_up.add_command(label="Nach Updates suchen", command=lambda: threading.Thread(
-            target=self.check_updates, args=(False,), daemon=True).start())
+        m_up.add_command(label="Nach Updates suchen", command=lambda: self.start_update_check(False))
         m_up.add_command(label="Update aus Datei ...", command=self.update_from_file)
         m_up.add_command(label="Update aus Zwischenablage", command=self.update_from_clipboard)
         m_up.add_command(label="Update-Quelle festlegen ...", command=self.set_update_url)
@@ -698,12 +808,50 @@ class App(tk.Tk):
         self.logbox = tk.Text(t1, height=10, state="disabled")
         self.logbox.pack(fill="both", expand=True)
 
+        # Brawler
+        t_b = ttk.Frame(self.tabs, padding=8)
+        self.tabs.add(t_b, text="Brawler")
+        top = ttk.Frame(t_b)
+        top.pack(fill="x")
+        self.sel_img = tk.Label(top, width=90, height=90)
+        self.sel_img.pack(side="left", padx=(0, 10))
+        info = ttk.Frame(top)
+        info.pack(side="left", fill="x", expand=True)
+        self.sel_name = tk.StringVar(value="Kein Brawler gewählt")
+        self.sel_cls = tk.StringVar(value="Wähle unten, welchen Brawler du spielst.")
+        ttk.Label(info, textvariable=self.sel_name, font=("Segoe UI", 14, "bold")).pack(anchor="w")
+        ttk.Label(info, textvariable=self.sel_cls, wraplength=360, foreground="#555").pack(anchor="w")
+        self.b_status = tk.StringVar(value="")
+        ttk.Label(info, textvariable=self.b_status, foreground="#666").pack(anchor="w", pady=(4, 0))
+        bar = ttk.Frame(t_b)
+        bar.pack(fill="x", pady=(8, 4))
+        ttk.Label(bar, text="Suche:").pack(side="left")
+        self.b_search = tk.StringVar()
+        self.b_search.trace_add("write", lambda *a: self.filter_brawlers())
+        ttk.Entry(bar, textvariable=self.b_search).pack(side="left", fill="x", expand=True, padx=6)
+        ttk.Button(bar, text="Neu laden", command=self.reload_brawlers).pack(side="left")
+        wrap = ttk.Frame(t_b)
+        wrap.pack(fill="both", expand=True)
+        self.b_canvas = tk.Canvas(wrap, highlightthickness=0)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.b_canvas.yview)
+        self.b_canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.b_canvas.pack(side="left", fill="both", expand=True)
+        self.b_grid = tk.Frame(self.b_canvas)
+        self.b_canvas.create_window((0, 0), window=self.b_grid, anchor="nw")
+        self.b_grid.bind("<Configure>", lambda e: self.b_canvas.configure(
+            scrollregion=self.b_canvas.bbox("all")))
+        self.b_canvas.bind("<Enter>", lambda e: self.b_canvas.bind_all("<MouseWheel>", self._wheel))
+        self.b_canvas.bind("<Leave>", lambda e: self.b_canvas.unbind_all("<MouseWheel>"))
+        self.b_canvas.bind("<Configure>", self._canvas_resized)
+        self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
+
         # Status
         self.tab_status = ttk.Frame(self.tabs, padding=12)
         self.tabs.add(self.tab_status, text="Bot-Status")
         self.sv = {}
         for key, label in [("conn", "Verbindung"), ("bot", "Bot"), ("state", "Zustand"),
-                           ("mode", "Modus"), ("ready", "Bereit"), ("enemies", "Gegner sichtbar"),
+                           ("mode", "Modus"), ("brawler", "Brawler"), ("ready", "Bereit"), ("enemies", "Gegner sichtbar"),
                            ("matches", "Matches gespielt"), ("time", "Laufzeit"),
                            ("action", "Letzte Aktion"), ("error", "Letzter Fehler"),
                            ("version", "Version")]:
@@ -728,8 +876,8 @@ class App(tk.Tk):
         ttk.Entry(t3, textvariable=self.update_url).pack(fill="x", pady=(0, 8))
         ttk.Checkbutton(t3, text="Beim Start automatisch nach Updates suchen",
                         variable=self.auto_update).pack(anchor="w")
-        ttk.Button(t3, text="Nach Updates suchen", command=lambda: threading.Thread(
-            target=self.check_updates, args=(False,), daemon=True).start()).pack(fill="x", pady=8)
+        ttk.Button(t3, text="Nach Updates suchen",
+                   command=lambda: self.start_update_check(False)).pack(fill="x", pady=8)
         ttk.Label(t3, justify="left", foreground="#666", text=(
             "version.json Format:\n"
             '{"version": "1.2.0",\n "download": "https://.../brawl_bot.py",\n'
@@ -749,6 +897,7 @@ class App(tk.Tk):
         if self.bot is None:
             self.bot = Bot(self.serial.get().strip(), self.log)
             self.bot.serial_cb = lambda sv: self.after(0, lambda: self.serial.set(sv))
+            self.bot.brawler_class = self.brawler_class
             self.bot.apply_mode(self.mode_var.get())
         self.bot.adb.serial = self.serial.get().strip()
         self.bot.range_frac = self.dist.get()
@@ -757,9 +906,10 @@ class App(tk.Tk):
 
     def on_mode(self):
         name = self.mode_var.get()
-        self.dist.set(MODES[name]["range"])
+        self.dist.set(profile_for(name, self.brawler_class)[0])
         self.sup.set(MODES[name]["super"])
         if self.bot:
+            self.bot.brawler_class = self.brawler_class
             self.bot.apply_mode(name)
         self.log("Modus: " + name)
 
@@ -831,8 +981,12 @@ class App(tk.Tk):
         if url is not None:
             self.update_url.set(url.strip())
 
-    def check_updates(self, silent):
+    def start_update_check(self, silent):
+        """Liest die Adresse im Hauptprogramm (nicht im Hintergrund) und startet dann die Prüfung."""
         url = self.update_url.get().strip()
+        threading.Thread(target=self.check_updates, args=(silent, url), daemon=True).start()
+
+    def check_updates(self, silent, url=""):
         if not url:
             if not silent:
                 self.after(0, lambda: messagebox.showinfo(
@@ -895,9 +1049,132 @@ class App(tk.Tk):
 
     def quick_update(self):
         if self.update_url.get().strip():
-            threading.Thread(target=self.check_updates, args=(False,), daemon=True).start()
+            self.start_update_check(False)
         else:
             self.update_from_file()
+
+    # ---- Brawler-Auswahl -----------------------------------------------------
+    def _wheel(self, e):
+        self.b_canvas.yview_scroll(int(-e.delta / 120), "units")
+
+    def _tab_changed(self, _e=None):
+        try:
+            if self.tabs.tab(self.tabs.select(), "text") == "Brawler" and not self.brawlers \
+                    and not self.b_loading:
+                self.reload_brawlers()
+        except Exception:
+            pass
+
+    def reload_brawlers(self):
+        if self.b_loading:
+            return
+        self.b_loading = True
+        self.b_status.set("Lade Brawler-Liste ...")
+
+        def work():
+            lst, src = load_brawlers()
+            self.after(0, lambda: self._brawlers_loaded(lst, src))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _brawlers_loaded(self, lst, src):
+        self.b_loading = False
+        if not lst:
+            self.b_status.set("Liste konnte nicht geladen werden (Internet?). Klicke auf Neu laden.")
+            return
+        self.brawlers = lst
+        for w in self.b_grid.winfo_children():
+            w.destroy()
+        self.b_buttons.clear()
+        self.b_images.clear()
+        for b in lst:
+            btn = tk.Button(self.b_grid, text=b["name"], compound="top", width=9, height=4,
+                            font=("Segoe UI", 8), wraplength=70, relief="flat", borderwidth=2,
+                            command=lambda bb=b: self.select_brawler(bb))
+            self.b_buttons[b["id"]] = btn
+        self.filter_brawlers()
+        self.b_status.set(f"{len(lst)} Brawler" + (" (aus dem Zwischenspeicher)" if src == "cache" else ""))
+        self._update_selection_view()
+        threading.Thread(target=self._load_images, args=(list(lst),), daemon=True).start()
+
+    def _load_images(self, lst):
+        for b in lst:
+            path = ensure_brawler_image(b)
+            if path:
+                self.after(0, lambda bb=b, pp=path: self._set_button_image(bb, pp))
+
+    def _set_button_image(self, b, path):
+        btn = self.b_buttons.get(b["id"])
+        if btn is None or not btn.winfo_exists():
+            return
+        try:
+            img = tk.PhotoImage(file=path)
+            small = img.subsample(3, 3)          # 170 px -> ca. 57 px
+            self.b_images[b["id"]] = (img, small)
+            btn.configure(image=small, height=0, width=0)
+            btn.configure(width=66)
+            if b["id"] == self.brawler_id:
+                self._update_selection_view()
+        except Exception:
+            pass
+
+    def _cols(self):
+        """Anzahl Spalten passend zur Fensterbreite (egal wie stark Windows skaliert)."""
+        w = self.b_canvas.winfo_width()
+        if w < 80:
+            w = 480
+        cell = 110
+        for btn in self.b_buttons.values():
+            cell = btn.winfo_reqwidth() + 8
+            break
+        return max(2, w // cell)
+
+    def _canvas_resized(self, _e=None):
+        if self.b_buttons and self._cols() != getattr(self, "_last_cols", 0):
+            self.filter_brawlers()
+
+    def filter_brawlers(self):
+        q = self.b_search.get().strip().lower()
+        cols = self._cols()
+        self._last_cols = cols
+        for btn in self.b_buttons.values():
+            btn.grid_forget()
+        i = 0
+        for b in self.brawlers:
+            if q and q not in b["name"].lower() and q not in (b.get("cls") or "").lower():
+                continue
+            self.b_buttons[b["id"]].grid(row=i // cols, column=i % cols, padx=2, pady=2, sticky="n")
+            i += 1
+
+    def select_brawler(self, b):
+        self.brawler_id = b["id"]
+        self.brawler_name = b["name"]
+        self.brawler_class = b.get("cls", "")
+        rng, aggr = profile_for(self.mode_var.get(), self.brawler_class)
+        self.dist.set(rng)
+        if self.bot:
+            self.bot.brawler_class = self.brawler_class
+            self.bot.apply_mode(self.mode_var.get())
+            self.bot.range_frac = rng
+        self.log(f"Brawler: {self.brawler_name} ({self.brawler_class or 'Klasse unbekannt'}) - "
+                 f"Kampfdistanz {rng:.2f}, Aggressivität {aggr:.2f}")
+        self._update_selection_view()
+
+    def _update_selection_view(self):
+        for bid, btn in self.b_buttons.items():
+            try:
+                btn.configure(bg="#bcd7ff" if bid == self.brawler_id else self.cget("bg"))
+            except Exception:
+                pass
+        if self.brawler_name:
+            self.sel_name.set(self.brawler_name)
+            self.sel_cls.set(f"Klasse: {self.brawler_class or 'unbekannt'}. Der Bot passt "
+                             "Abstand und Angriffslust daran an.")
+            imgs = self.b_images.get(self.brawler_id)
+            if imgs:
+                self.sel_img.configure(image=imgs[1], width=0, height=0)
+                self.sel_img.image = imgs[1]
+        else:
+            self.sel_name.set("Kein Brawler gewählt")
 
     def select_adb(self):
         path = filedialog.askopenfilename(
@@ -984,6 +1261,7 @@ class App(tk.Tk):
             self.sv["bot"].set("■ Gestoppt")
         self.sv["state"].set(s.get("state", "–"))
         self.sv["mode"].set(self.mode_var.get())
+        self.sv["brawler"].set(self.brawler_name or "nicht gewählt")
         r = s.get("ready")
         self.sv["ready"].set("✓ Ja" if r else ("✗ Nein" if r is False else "nicht geprüft"))
         self.sv["enemies"].set(str(s.get("enemies", 0)))
@@ -1010,7 +1288,8 @@ class App(tk.Tk):
                            update_url=self.update_url.get().strip(),
                            auto_update=self.auto_update.get(),
                            auto_start=self.auto_start.get(),
-                           adb_path=self.adb_custom))
+                           adb_path=self.adb_custom, brawler_id=self.brawler_id,
+                           brawler_name=self.brawler_name, brawler_class=self.brawler_class))
         self.destroy()
         if restart:
             subprocess.Popen([sys.executable, os.path.abspath(__file__)])

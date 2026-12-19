@@ -1,5 +1,5 @@
 {
-  "version": "1.5.1",
+  "version": "1.6.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "ADB-Port 6610 (BlueStacks Agent- & ADB-Zugriff) wird jetzt automatisch gefunden."
+  "notes": "Neuer Tab Brawler: alle Brawler mit Bild, Suche und Auswahl. Der Bot passt Abstand und Angriffslust an die Klasse an. Update-Prüfung beim Start abgesichert."
 }
