@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -546,6 +546,114 @@ def wissen_brawler_info(name):
     return WISSEN_BRAWLER.get(re.sub(r"[^a-z0-9]", "", str(name or "").lower()))
 
 
+# ======================================================================================
+#  RANKED-WISSEN. Stand: Dezember 2026. Kartenwerte: Siegquote (%) und Anzahl Spiele aus
+#  Ranked-Kämpfen laut brawlpick.app (Battle-Logs der offiziellen API); Banquoten: brawltime.ninja.
+#  Das ändert sich mit jeder Rotation und jedem Balance-Update: nur als Orientierung nutzen.
+# ======================================================================================
+RANKED_STAND = "Dezember 2026"
+RANKED_MAPS = {
+    "Edelsteinjagd": {
+        "Double Swoosh": [("Bo", 57.9, 3128), ("Bolt", 60.2, 354), ("Clancy", 58.1, 465)],
+        "Gem Fort": [("Bo", 56.3, 4036), ("Doug", 58.4, 510), ("Bolt", 58.5, 438)],
+        "Hard Rock Mine": [("Thunder Frogs", 65.0, 1830), ("Damian", 64.6, 263), ("Starr Nova", 57.9, 1874)],
+        "Undermine": [("Bolt", 59.3, 494), ("Bo", 56.1, 4342), ("Mr. P", 57.1, 1539)],
+    },
+    "Brawlball": {
+        "Center Stage": [("Doug", 59.3, 479), ("El Primo", 55.6, 1250), ("Rico", 54.0, 3972)],
+        "Pinball Dreams": [("Cosmo", 75.6, 316), ("Hank", 63.0, 538), ("Thunder Frogs", 60.1, 2427)],
+        "Sneaky Fields": [("Cosmo", 70.4, 557), ("Vince", 65.4, 3610), ("Wendy", 66.8, 358)],
+        "Triple Dribble": [("Cosmo", 69.2, 519), ("Vince", 66.2, 4483), ("Ollie", 64.3, 702)],
+    },
+    "Heist": {
+        "Bridge Too Far": [("8-Bit", 58.4, 3683), ("Nori", 58.0, 2259), ("Angelo", 56.3, 2060)],
+        "Hot Potato": [("Bibi", 60.1, 1405), ("Melodie", 58.0, 3660), ("Jessie", 57.1, 3235)],
+        "Kaboom Canyon": [("Nori", 59.6, 2531), ("Melodie", 56.7, 3315), ("Edgar", 56.8, 2664)],
+        "Safe Zone": [("Jessie", 60.2, 2070), ("Melodie", 58.8, 2994), ("Nori", 58.2, 2667)],
+    },
+    "Hot Zone": {
+        "Dueling Beetles": [("Hank", 62.7, 322), ("Bo", 57.4, 3620), ("Kenji", 58.9, 637)],
+        "Open Business": [("Jessie", 58.5, 796), ("Bo", 56.4, 3723), ("Emz", 56.1, 3787)],
+        "Parallel Plays": [("Juju", 59.8, 2293), ("Bibi", 57.9, 3030), ("Hank", 58.6, 1259)],
+        "Ring of Fire": [("Bo", 61.5, 4172), ("Draco", 63.6, 184), ("Chuck", 58.4, 620)],
+    },
+    "Ausschalten": {
+        "Belle's Rock": [("Thunder Frogs", 61.0, 2554), ("Mr. P", 57.2, 2197), ("Cosmo", 62.7, 161)],
+        "Flaring Phoenix": [("Grom", 58.5, 1075), ("Edgar", 56.8, 2754), ("Pearl", 55.5, 1940)],
+        "New Horizons": [("Edgar", 55.9, 2342), ("Brock", 54.1, 5857), ("Mr. P", 54.9, 1719)],
+        "Out in the Open": [("Thunder Frogs", 70.1, 4806), ("Cosmo", 65.3, 1232), ("Vince", 64.0, 3554)],
+    },
+    "Kopfgeld": {
+        "Dry Season": [("Mr. P", 59.3, 1706), ("Sprout", 56.8, 567), ("Pearl", 55.2, 1420)],
+        "Hideout": [("Mr. P", 58.3, 1528), ("Leon", 55.7, 1885), ("Brock", 53.7, 6492)],
+        "Layer Cake": [("Thunder Frogs", 65.0, 2599), ("Bolt", 62.0, 392), ("Vince", 58.3, 1612)],
+        "Shooting Star": [("Bolt", 62.4, 503), ("Mr. P", 58.5, 1693), ("Grom", 59.4, 802)],
+    },
+}
+RANKED_MOST_BANNED = [("Edgar", 50.2), ("Thunder Frogs", 49.1), ("Vince", 19.5), ("Nori", 19.1), ("Mico", 17.3),
+                      ("Mandy", 17.3)]
+
+WISSEN_RANKED = [
+    ("Ablauf und Ränge", [
+        "Ranked hat acht Rangstufen von Bronze bis Pro. In den unteren Rängen (Bronze bis Gold) wird in einer Runde ohne feste Reihenfolge gewählt, ab Diamant spielt man Best-of-3: Jede Runde ist eine andere Karte, und gewählte Brawler können nicht noch einmal benutzt werden.",
+        "Vor dem Match gibt es eine Bann- und Wahlphase. Beide Teams bannen Brawler, danach wird abwechselnd gewählt (je nach Rang auch gleichzeitig). Wer zuletzt wählt, sieht die Brawler der Gegner und kann kontern.",
+        "Plane pro Karte drei Namen: erste Wahl, Ersatz (falls sie gebannt wird) und einen Bann.",
+        "Seit dem Ranked-Update im November 2026 gibt es zusätzlich Vorschläge im Team: Man kann einen Brawler zum Bannen vorschlagen und einen Tausch der Wahlreihenfolge anbieten.",
+    ]),
+    ("Bann-Regeln", [
+        "Bann den Karten-Tyrannen: den Brawler, der auf genau dieser Karte am meisten dominiert (siehe die Karten-Daten unten).",
+        "Bann den harten Konter zu deiner geplanten ersten Wahl.",
+        "Bann den Komfort-Brawler eines Gegners nur, wenn du ihn kennst. Den stärksten Brawler allgemein zu bannen, obwohl er auf der Karte nichts ausmacht, ist der häufigste Fehler.",
+        "In offenen Bounty-Karten ist der Scharfschütze mit der größten Reichweite ein guter Bann, in buschigen Edelsteinjagd-Karten ein Assassine, der Büsche kontrolliert.",
+    ]),
+    ("Wahl-Regeln", [
+        "Erste Wahl: eine sichere Rolle, die auf der Karte funktioniert und nicht leicht gekontert wird.",
+        "Letzte Wahl: der Konter. Wer zuletzt wählt, sieht alle Gegner-Brawler.",
+        "Ein gutes Team hat Kontrolle (Wurfgeschosse oder Betäubung), Beweglichkeit (Assassine oder Tank) und stetigen Schaden. Drei gleiche Rollen verlieren meist gegen gemischte Teams.",
+        "Ein Brawler, der in der Statistik stark aussieht, aber nur wenige Spiele hat (unter etwa 300), kann ein Zufall sein. Nimm lieber Picks mit vielen Spielen, wenn du ihn noch nicht gut beherrschst.",
+    ]),
+]
+
+
+def ranked_ban_tip(picks):
+    """Bannvorschlag für eine Karte: die stärkste Wahl mit genug Spielen (>= 1000), sonst die mit der besten Siegquote."""
+    solid = [p for p in picks if p[2] >= 1000]
+    best = max(solid or picks, key=lambda p: p[1])
+    return best[0]
+
+
+def ranked_lines(query=""):
+    """Ranked-Kartenwissen für den Wissen-Tab (gleiche Struktur wie wissen_lines)."""
+    q = (query or "").strip().lower()
+    out = []
+    for title, facts in WISSEN_RANKED:
+        items = [("t", "• " + f) for f in facts]
+        if q:
+            items = [x for x in items if q in x[1].lower() or q in title.lower() or q in "ranked"]
+        if items:
+            out.append(("h", "Ranked · " + title))
+            out.extend(items)
+    mb = ", ".join(f"{n} ({p:.0f} %)" for n, p in RANKED_MOST_BANNED)
+    head = f"Am häufigsten gebannt (Stand {RANKED_STAND}, brawltime.ninja): {mb}"
+    if not q or q in head.lower() or q in "ranked bann":
+        out.append(("h", "Ranked · Meistgebannte Brawler"))
+        out.append(("t", head))
+    for mode, maps in RANKED_MAPS.items():
+        block = []
+        for name, picks in maps.items():
+            text = "Starke Wahl (Siegquote, Spiele): " + " · ".join(f"{b} {w:.1f} % ({g})" for b, w, g in picks)
+            text += f"\nBann-Vorschlag: {ranked_ban_tip(picks)}"
+            if q and q not in (name + " " + mode + " " + text).lower() and q not in "ranked karten":
+                continue
+            block.append(("s", f"{name}  ({mode})"))
+            block.append(("t", text))
+        if block:
+            out.append(("h", f"Ranked-Karten · {mode} (Stand {RANKED_STAND})"))
+            out.extend(block)
+    return out
+
+
+
 def wissen_lines(query=""):
     """Gesamtes Wissen als Liste (Art, Text) für die Anzeige: 'h' Überschrift, 's' Unterüberschrift, 't' Text."""
     q = (query or "").strip().lower()
@@ -560,6 +668,7 @@ def wissen_lines(query=""):
 
     for title, facts in WISSEN_MECHANIK:
         add_section("Spielwissen · " + title, [("t", "• " + f) for f in facts])
+    out.extend(ranked_lines(query))
     cl = []
     for name, (role, st, wk, pl, ag) in WISSEN_KLASSEN.items():
         cl.append(("s", name))
@@ -4482,7 +4591,7 @@ class App(tk.Tk):
         self.wtext.configure(state="disabled")
         n_f = sum(len(f) for _t, f in WISSEN_MECHANIK)
         self.wissen_head.set(f"Die KI kennt {n_f} Spielregeln, {len(WISSEN_KLASSEN)} Klassen, {len(WISSEN_BRAWLER)} "
-                             f"Brawler-Steckbriefe und 7 Modi. Davon wirken Klasse, Brawler und Kampflagen direkt im Verhalten.")
+                             f"Brawler-Steckbriefe, 24 Ranked-Karten und 7 Modi. Davon wirken Klasse, Brawler und Kampflagen direkt im Verhalten.")
         info = wissen_brawler_info(self.brawler_name)
         self.wissen_me.set(f"Dein Brawler {self.brawler_name}: {info[0]} {info[1]}" if info and self.brawler_name else
                            (f"Dein Brawler {self.brawler_name}: noch kein eigener Steckbrief, die KI nutzt die Klasse "

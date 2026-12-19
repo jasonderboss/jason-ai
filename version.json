@@ -1,5 +1,5 @@
 {
-  "version": "1.24.0",
+  "version": "1.25.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neuer Modus Ranked (Modus selbst im Spiel wählen, Sieg/Niederlage per Bilderkennung, da Ranked keine Brawler-Trophäen ändert)."
+  "notes": "Ranked-Wissen: 24 Ranked-Karten mit starken Picks, Bann-Vorschlägen und Draft-Regeln (Stand Dezember 2026). Im Tab Wissen nach Karte oder Modus suchen."
 }
