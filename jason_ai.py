@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1429,6 +1429,54 @@ def find_ammo(img, bar):
     return sum(1 for f in fr if f > 0.8), min(3.0, sum(fr) / 0.9)
 
 
+STANCES = ("normal", "nachsetzen", "Abstand halten", "Rückzug")
+MISTAKES = {
+    "gift": "Im Gift gestorben",
+    "mehrere": "Von mehreren Gegnern gleichzeitig erwischt",
+    "munition": "Ohne Munition im Kampf",
+    "leichtsinn": "Zu aggressiv bei wenig Leben",
+    "rueckzug": "Beim Rückzug erwischt",
+    "wenig_schaden": "Kaum Schaden gemacht, viel kassiert",
+    "nahkampf": "Im Nahkampf unterlegen",
+}
+
+
+def tactic_state(dr, my_hp, t_hp, ammo, n_close):
+    """Kampflage als kurzer Schlüssel (bewusst grob, damit schnell gelernt wird):
+    Abstand (nah / weiter), eigenes Leben (3 Stufen), Gegnerleben (schwach / fit), Gegner dicht dran (nein / ja)."""
+    d = 0 if dr < 1.0 else 1
+    h = 0 if my_hp < 0.35 else 1 if my_hp < 0.7 else 2
+    t = 0 if t_hp < 0.35 else 1
+    n = 1 if n_close >= 1 else 0
+    return f"{d}{h}{t}{n}"
+
+
+def tactic_label(state):
+    d, h, t, n = (int(c) for c in state)
+    return (f"Gegner {('nah', 'weiter weg')[d]} · Leben {('niedrig', 'mittel', 'hoch')[h]} · "
+            f"Gegner {('schwach', 'fit')[t]}{' · jemand dicht dran' if n else ''}")
+
+
+def classify_mistake(ctx):
+    """ctx: Liste von Dicts der letzten Sekunden vor dem Tod/Matchende. Gibt eine Fehlerart zurück."""
+    if not ctx:
+        return None
+    n = len(ctx)
+    if sum(1 for c in ctx if c.get("gas")) >= max(2, n // 3):
+        return "gift"
+    if sum(1 for c in ctx if c.get("nc", 0) >= 2) >= max(2, n // 2):
+        return "mehrere"
+    if sum(1 for c in ctx if c.get("am", 3) < 1.0) >= max(2, n // 2):
+        return "munition"
+    if sum(1 for c in ctx if c.get("ret")) >= max(2, n // 2):
+        return "rueckzug"
+    if sum(1 for c in ctx if c.get("hp", 1) < 0.5 and not c.get("ret") and c.get("dr", 9) < 1.0) >= max(2, n // 3):
+        return "leichtsinn"
+    if ctx[-1].get("dealt_low"):
+        return "wenig_schaden"
+    return "nahkampf"
+
+
 def find_cubes(img):
     """Power-Würfel (leuchtend magenta-violette Edelsteine) im Showdown erkennen.
     Gemessen an echten Bildern: H 142-150, S > 200, V > 245 (Boden: V ~150, Wände: H 168).
@@ -2034,7 +2082,7 @@ class Brain:
         self.path = path
         self.lock = threading.Lock()
         self.mlock = threading.RLock()
-        self.data = {"brawlers": {}, "lessons": [], "total": 0}
+        self.data = {"brawlers": {}, "lessons": [], "total": 0, "history": [], "tact": {}, "mistakes": {}, "plays": []}
         self.active = None
         self.load()
 
@@ -2044,7 +2092,10 @@ class Brain:
                 d = json.load(f)
             if isinstance(d, dict) and isinstance(d.get("brawlers"), dict):
                 self.data = {"brawlers": d["brawlers"], "lessons": list(d.get("lessons", []))[-60:],
-                             "total": int(d.get("total", 0)), "history": list(d.get("history", []))[-400:]}
+                             "total": int(d.get("total", 0)), "history": list(d.get("history", []))[-400:],
+                             "tact": d.get("tact") if isinstance(d.get("tact"), dict) else {},
+                             "mistakes": d.get("mistakes") if isinstance(d.get("mistakes"), dict) else {},
+                             "plays": list(d.get("plays", []))[-40:]}
         except Exception:
             pass
 
@@ -2059,7 +2110,7 @@ class Brain:
             pass
 
     def reset(self):
-        self.data = {"brawlers": {}, "lessons": [], "total": 0, "history": []}
+        self.data = {"brawlers": {}, "lessons": [], "total": 0, "history": [], "tact": {}, "mistakes": {}, "plays": []}
         self.active = None
         self.save()
 
@@ -2123,6 +2174,42 @@ class Brain:
             g[k] = g[k] + step + hint.get(k, 0) * GENES[k][3] * 0.7     # Hinweis aus den Fehlern: Richtung
         return clamp_genes(g)
 
+    # ---- Taktik: lernt in jeder Kampfsituation, welche Haltung am besten funktioniert ----
+    def _tq(self, name, state):
+        return self.data.setdefault("tact", {}).setdefault(name, {}).setdefault(state, {})
+
+    def tact_value(self, name, state, a):
+        """Geschätzter Wert einer Haltung (bei wenig Daten Richtung Durchschnitt über alle Brawler gezogen)."""
+        n, sm = self._tq(name, state).get(str(a), [0, 0.0])
+        gn, gs = self._tq("*", state).get(str(a), [0, 0.0])
+        gm = gs / gn if gn else 0.0
+        return (sm + 2.0 * gm) / (n + 2.0), n
+
+    def tact_choose(self, name, state, allowed, rnd=random):
+        with self.mlock:
+            tot = sum(self._tq(name, state).get(str(a), [0, 0.0])[0] for a in allowed)
+            eps = max(0.05, 0.25 / (1.0 + tot / 15.0))          # anfangs viel ausprobieren, später kaum noch
+            if len(allowed) > 1 and rnd.random() < eps:
+                return rnd.choice(allowed)
+            best, bv = 0, self.tact_value(name, state, 0)[0]
+            for a in allowed:
+                if a == 0:
+                    continue
+                v, n = self.tact_value(name, state, a)
+                if n >= 3 and v > bv + 0.03:                     # nur wenn deutlich besser als "normal"
+                    best, bv = a, v
+            return best
+
+    def tact_update(self, name, state, a, r):
+        with self.mlock:
+            for key in (name, "*"):
+                cell = self._tq(key, state).setdefault(str(a), [0, 0.0])
+                cell[0] += 1
+                cell[1] += float(r)
+                if cell[0] > 200:                                 # alte Erfahrung verblasst langsam
+                    cell[0] *= 0.5
+                    cell[1] *= 0.5
+
     def begin(self, name, rnd=random):
         with self.mlock:
             return self._begin(name, rnd)
@@ -2181,10 +2268,22 @@ class Brain:
             e["losses"] += 1
         e["scores"] = (e["scores"] + [score])[-60:]
         mem["s"] = (mem["s"] + [score])[-30:]
+        plays = m.get("plays") or []
+        if plays:                                                 # Spielzüge dieses Matches merken
+            pl = self.data.setdefault("plays", [])
+            pl.append(dict(b=name, r=1 if result == "win" else 0 if result == "loss" else None, w=plays[-60:]))
+            self.data["plays"] = pl[-40:]
+            if result in ("win", "loss"):                         # Ergebnis nachträglich auf die letzten Züge verteilen
+                for st_, a_, _r in plays[-3:]:
+                    self.tact_update(name, st_, a_, 0.15 if result == "win" else -0.15)
+        mk = self.data.setdefault("mistakes", {})
+        for kind in (m.get("mk") or []):
+            mk[kind] = mk.get(kind, 0) + 1
         hist = self.data.setdefault("history", [])
         hist.append(dict(t=int(time.time()), b=name, r=1 if result == "win" else 0 if result == "loss" else None,
                          s=round(float(score), 3), d=round(float(m.get("dealt", 0)), 3),
-                         k=round(float(m.get("taken", 0)), 3), x=int(m.get("deaths", 0))))
+                         k=round(float(m.get("taken", 0)), 3), x=int(m.get("deaths", 0)),
+                         st=list(m.get("st") or []), mk=list(m.get("mk") or [])))
         self.data["history"] = hist[-400:]
         old_leader = e["leader"]
         if act["kind"] == "cand":
@@ -2450,6 +2549,8 @@ class Bot:
         self._cube_goal = None
         self._cube_skip = []
         self._cubes_n = 0
+        self._tw = None                 # laufendes Taktik-Fenster
+        self._ctx = []                  # Lage der letzten Sekunden (für die Fehleranalyse)
         self._cam = (0.0, 0.0)          # zurückgelegter Weg der eigenen Figur in dieser Runde (Pixel)
         self._prev_me = None
         self._lock_id = None
@@ -2469,7 +2570,7 @@ class Bot:
 
     @staticmethod
     def _new_metrics():
-        return dict(dealt=0.0, taken=0.0, deaths=0, shots=0, frames=0, contact=0)
+        return dict(dealt=0.0, taken=0.0, deaths=0, shots=0, frames=0, contact=0, plays=[], mk=[], st=[0, 0, 0, 0])
 
     def _reset_match(self):
         self.last_super = time.time()
@@ -2482,6 +2583,8 @@ class Bot:
         self._cube_goal = None            # (wx, wy, seit, beste_Distanz)
         self._cube_skip = []              # unerreichbare Würfel: (wx, wy, bis)
         self._cubes_n = 0
+        self._tw = None
+        self._ctx = []
         self._ammo = 3.0
         self._ammo_seen = False
         self._ammo_zero = 0
@@ -2579,6 +2682,9 @@ class Bot:
         else:
             res = "unknown"
         dur = last - first
+        self._tactic_close(last)
+        if res == "loss" and not self._m["mk"] and self._ctx:
+            self._note_mistake(self._ctx[-1]["t"], "ende")
         snap = dict(m=dict(self._m), act=dict(self.brain.active) if self.brain.active else None,
                     name=self.brawler_name or "Unbekannt", spd=list(self._spd_samples))
         try:
@@ -2625,6 +2731,61 @@ class Bot:
     @property
     def direct(self):
         return bool(getattr(self.adb, "direct", False))
+
+    def _tactic_close(self, now):
+        """Beendet das laufende Taktik-Fenster und lernt aus seinem Ergebnis."""
+        tw, self._tw = self._tw, None
+        if not tw or not self.learn:
+            return
+        m = self._m
+        dd = m["dealt"] - tw["m0"][0]
+        tk = m["taken"] - tw["m0"][1]
+        dth = m["deaths"] - tw["m0"][2]
+        r = max(-1.5, min(1.5, dd - 1.2 * tk - 0.5 * dth))
+        try:
+            self.brain.tact_update(tw["name"], tw["s"], tw["a"], r)
+        except Exception:
+            return
+        m["plays"].append([tw["s"], tw["a"], round(r, 2)])
+        if len(m["plays"]) > 80:
+            del m["plays"][:-80]
+        if dth > 0:                               # der Zug davor war wohl mitschuld
+            prev = m["plays"][-2] if len(m["plays"]) >= 2 else None
+            if prev:
+                self.brain.tact_update(tw["name"], prev[0], prev[1], -0.4)
+
+    def _tactic(self, now, dist, want, my_hp, t_hp, n_close):
+        """Wählt für ca. 1,4 s eine Haltung (0 normal, 1 nachsetzen, 2 Abstand, 3 Rückzug)."""
+        if not self.learn:
+            return 0
+        tw = self._tw
+        if tw and now - tw["t"] < 1.4:
+            return tw["a"]
+        self._tactic_close(now)
+        name = self.brawler_name or "Unbekannt"
+        st = tactic_state(dist / max(1.0, want), my_hp, t_hp, self._ammo, n_close)
+        allowed = [0, 2]
+        if my_hp > 0.4:
+            allowed.append(1)
+        if my_hp < 0.75:
+            allowed.append(3)
+        try:
+            a = self.brain.tact_choose(name, st, allowed)
+        except Exception:
+            a = 0
+        self._tw = dict(t=now, s=st, a=a, name=name, m0=(self._m["dealt"], self._m["taken"], self._m["deaths"]))
+        self._m["st"][a] += 1
+        return a
+
+    def _note_mistake(self, now, why_end):
+        """Analysiert die letzten Sekunden vor einem Tod / Matchende und merkt die Fehlerart."""
+        ctx = [c for c in self._ctx if now - c["t"] < 4.0] or self._ctx[-6:]
+        if ctx:
+            ctx[-1]["dealt_low"] = (self._m["dealt"] - self._m.get("_d0", 0.0)) < 0.05 and self._m["taken"] > 0.3
+        kind = classify_mistake(ctx)
+        if kind:
+            self._m["mk"].append(kind)
+            self.log(f"🧠 Fehler erkannt: {MISTAKES.get(kind, kind)}")
 
     def _go_cube(self, img, now, w, mx, my, size, danger):
         """Nächsten Power-Würfel ansteuern. True, wenn gelaufen wurde."""
@@ -3012,6 +3173,7 @@ class Bot:
                 self._m["deaths"] += 1
                 self._prev_hp = None
                 self._retreating = False
+                self._note_mistake(self._bar_lost, "tod")
                 self._clip("besiegt")
             self._bar_lost = None
         greens = find_bars_w(img, "green")
@@ -3081,6 +3243,7 @@ class Bot:
 
         if not tracks:
             self.s["t_hp"] = None
+            self._tactic_close(now)
             if gas and gas["total"] > 0.012:                 # Zone zieht zu: Richtung Mitte laufen
                 self.s["action"] = "Gift sichtbar - laufe von der Zone weg"
                 self.move(gas["gax"], gas["gay"], size, 350)
@@ -3128,8 +3291,24 @@ class Bot:
         elif my_hp < retreat_hp or (n_close >= 2 and my_hp < 0.6):
             self._retreating = True
         pressing = (not self._retreating) and t_hp < g["press"] and my_hp > 0.45
+        stance = self._tactic(now, dist, want, my_hp, t_hp, n_close)
+        if stance == 1 and my_hp > 0.3:                       # nachsetzen
+            self._retreating = False
+            pressing = True
+        elif stance == 2:                                      # Abstand halten
+            pressing = False
+        elif stance == 3:                                      # zurückziehen
+            self._retreating = True
         aggr = min(1.0, aggr_g + (0.35 if pressing else 0.0))
-        band = want * (0.75 if pressing else 1.0)
+        band = want * (0.75 if pressing else 1.3 if stance == 2 else 1.0)
+        self._ctx.append(dict(t=now, hp=my_hp, nc=n_close, dr=dist / max(1.0, want), am=self._ammo,
+                              ret=bool(self._retreating), gas=bool(gas and gas["inside"]), st=stance))
+        if len(self._ctx) > 60:
+            del self._ctx[:-60]
+        if stance:
+            self.s["stance"] = STANCES[stance]
+        else:
+            self.s.pop("stance", None)
 
         # Bewegung
         ux, uy = dx / dist, dy / dist
@@ -3780,7 +3959,7 @@ class App(tk.Tk):
 
     def _build_brain_tab(self):
         t = self._page("Gehirn")
-        c1 = self.card(t, "Gehirn")
+        c1 = self.card(t)
         top = ttk.Frame(c1, style="Card.TFrame")
         top.pack(fill="x")
         top.columnconfigure(0, weight=1)
@@ -3794,9 +3973,6 @@ class App(tk.Tk):
         self.lvl_bar.pack(fill="x", pady=(6, 8))
         ttk.Checkbutton(c1, text="Die KI lernt aus jedem Match (empfohlen)", variable=self.learn,
                         style="Card.TCheckbutton", command=lambda: self._sync_bot()).pack(anchor="w")
-        ttk.Label(c1, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Nach jedem Match probiert die KI pro Brawler kleine Änderungen aus und behält, was besser "
-            "funktioniert. Gespeichert in gehirn.json.")).pack(anchor="w", pady=(4, 0))
 
         cp = self.card(t, "Lernfortschritt")
         self.prog_verdict = tk.StringVar(value="Noch keine Matches gespielt.")
@@ -3815,29 +3991,26 @@ class App(tk.Tk):
             lb.pack()
             ttk.Label(f, text=cap, style="TileCap.TLabel").pack()
             self.prog_tiles[k] = (v, lb)
-        self.prog_canvas = tk.Canvas(cp, height=150, highlightthickness=0, bd=0)
+        self.prog_canvas = tk.Canvas(cp, height=105, highlightthickness=0, bd=0)
         self.prog_canvas.pack(fill="x")
         self.prog_canvas.bind("<Configure>", lambda e: self._draw_progress())
         self.prog_note = tk.StringVar(value="")
         ttk.Label(cp, textvariable=self.prog_note, style="CardMuted.TLabel", wraplength=560,
                   justify="left").pack(anchor="w", pady=(6, 0))
 
-        c2 = self.card(t, "Aktueller Brawler")
-        g = ttk.Frame(c2, style="Card.TFrame")
-        g.pack(fill="x")
-        g.columnconfigure(1, weight=1)
-        for i, (k, label) in enumerate((("brawler", "Bilanz"), ("trend", "Entwicklung"),
-                                        ("genes", "Beste Einstellung"))):
-            ttk.Label(g, text=label, style="CardMuted.TLabel", width=16).grid(row=i, column=0, sticky="nw", pady=2)
+        for k in ("brawler", "trend", "genes", "total"):
             self.bv[k] = tk.StringVar(value="–")
-            ttk.Label(g, textvariable=self.bv[k], style="Card.TLabel", wraplength=380,
-                      justify="left").grid(row=i, column=1, sticky="w", pady=2)
-        self.bv["total"] = tk.StringVar(value="0")
+        ttk.Label(c1, textvariable=self.bv["brawler"], style="CardMuted.TLabel").pack(anchor="w", pady=(4, 0))
 
-        c3 = self.card(t, "Letzte Lektionen")
-        self.bv["lessons"] = tk.StringVar(value="Noch nichts gelernt - spiel ein paar Matches.")
-        ttk.Label(c3, textvariable=self.bv["lessons"], style="CardMuted.TLabel", wraplength=560,
-                  justify="left").pack(anchor="w")
+        c3 = self.card(t, "Gedächtnis: Fehler und Taktik")
+        self.bv["mem"] = tk.StringVar(value="Noch keine Spielzüge gespeichert.")
+        ttk.Label(c3, textvariable=self.bv["mem"], style="Card.TLabel", font=("Segoe UI", 10, "bold"),
+                  wraplength=560, justify="left").pack(anchor="w")
+        for key, cap in (("mistakes", "Häufigste Fehler"), ("rules", "Gelernte Taktik"), ("lessons", "Letzte Lektion")):
+            ttk.Label(c3, text=cap, style="CardMuted.TLabel").pack(anchor="w", pady=(8, 1))
+            self.bv[key] = tk.StringVar(value="–")
+            ttk.Label(c3, textvariable=self.bv[key], style="Card.TLabel", wraplength=560,
+                      justify="left").pack(anchor="w")
         ttk.Button(t, text="Gehirn zurücksetzen (alles Gelernte löschen)",
                    command=self.reset_brain).pack(fill="x", pady=(2, 0))
 
@@ -3878,10 +4051,38 @@ class App(tk.Tk):
             self.bv["genes"].set("   ·   ".join(
                 f"{GENES[k][4]} {e['best'][k]:+.2f}" if k in ("aggr", "retreat") else f"{GENES[k][4]} {e['best'][k]:.2f}"
                 for k in GENES))
-        ls = d.get("lessons", [])[-3:][::-1]
+        ls = d.get("lessons", [])[-1:]
         if ls:
-            self.bv["lessons"].set("\n".join(
-                f"• {x['brawler']}: " + (x['text'] if len(x['text']) <= 80 else x['text'][:77] + "…") for x in ls))
+            x = ls[0]
+            self.bv["lessons"].set(f"{x['brawler']}: " + (x['text'] if len(x['text']) <= 110 else x['text'][:107] + "…"))
+        # Spielgedächtnis
+        plays = d.get("plays", [])
+        n_pl = sum(len(x.get("w", [])) for x in plays)
+        n_states = sum(len(v) for k, v in d.get("tact", {}).items() if k == "*")
+        self.bv["mem"].set(f"{n_pl} Spielzüge aus {len(plays)} Matches gespeichert · {n_states} Kampflagen bekannt"
+                           if plays else "Noch keine Spielzüge gespeichert - spiel ein paar Matches.")
+        mk = d.get("mistakes", {})
+        tot_mk = sum(mk.values())
+        if tot_mk:
+            top = sorted(mk.items(), key=lambda kv: -kv[1])[:3]
+            self.bv["mistakes"].set("\n".join(
+                f"{i + 1}. {MISTAKES.get(k, k)} – {v}× ({100 * v // tot_mk} %)" for i, (k, v) in enumerate(top)))
+        else:
+            self.bv["mistakes"].set("Noch keine Fehler ausgewertet.")
+        rules = []
+        for st_, cells in d.get("tact", {}).get("*", {}).items():
+            try:
+                base = BRAIN.tact_value("*", st_, 0)
+                for a_ in (1, 2, 3):
+                    v, n_ = BRAIN.tact_value("*", st_, a_)
+                    if n_ >= 6 and v > base[0] + 0.08:
+                        rules.append((v - base[0], st_, a_, int(n_)))
+            except Exception:
+                continue
+        rules.sort(reverse=True)
+        self.bv["rules"].set("\n".join(
+            f"{tactic_label(st_)} → {STANCES[a_]} (+{gain:.2f}, {n_}×)"
+            for gain, st_, a_, n_ in rules[:3]) if rules else "Noch nichts Eindeutiges gefunden - die KI probiert weiter aus.")
 
     def _progress_rows(self):
         h = [x for x in BRAIN.data.get("history", []) if isinstance(x, dict) and "s" in x]
@@ -3946,8 +4147,7 @@ class App(tk.Tk):
         self.prog_verdict.set(f"{msg}  (erste {k} Matches → letzte {k})")
         ok = sum(e.get("accepted", 0) for e in BRAIN.data["brawlers"].values())
         tr = sum(e.get("tries", 0) for e in BRAIN.data["brawlers"].values())
-        self.prog_note.set(f"{n} Matches ausgewertet · {ok} von {tr} Versuchen als Verbesserung übernommen. "
-                           "Linie = Durchschnitt der letzten 5 Matches, Punkte = einzelne Matches.")
+        self.prog_note.set(f"{n} Matches · {ok} von {tr} Versuchen übernommen · Linie = Schnitt der letzten 5")
         self._draw_progress()
 
     def _draw_progress(self):
@@ -3958,7 +4158,7 @@ class App(tk.Tk):
         c.delete("all")
         c.configure(bg=P["input"])
         h = self._progress_rows()
-        W, H = max(200, c.winfo_width()), 150
+        W, H = max(200, c.winfo_width()), 105
         pl, pr, pt, pb = 34, 10, 10, 18
         for i in range(3):                           # Hilfslinien 0 / 0.5 / 1
             y = pt + (H - pt - pb) * i / 2

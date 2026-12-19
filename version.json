@@ -1,5 +1,5 @@
 {
-  "version": "1.20.0",
+  "version": "1.21.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Siegerkennung per Trophäen: mehr Trophäen nach dem Match = Sieg, weniger oder gleich = Niederlage (Einstellungen → Siegerkennung)."
+  "notes": "Neues Gehirn: lernt in jedem Kampf, welche Haltung in welcher Lage klappt (nachsetzen, Abstand, Rückzug), merkt sich alle Spielzüge, analysiert Todesursachen und zeigt Fehler und Taktik im Gehirn-Tab."
 }
