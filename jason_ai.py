@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -402,7 +402,8 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         super=True, update_url=DEFAULT_UPDATE_URL, auto_update=True,
                         auto_start=True, adb_path="",
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
-                        b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={})
+                        b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={},
+                        stats=dict(wins=0, losses=0, unknown=0))
 
 
 def load_settings():
@@ -532,6 +533,17 @@ class Adb:
         lines = out.stdout.decode(errors="ignore").splitlines()[1:]
         return [l.split()[0] for l in lines if l.strip().endswith("device")]
 
+    def ping(self):
+        """Antwortzeit von BlueStacks (ADB) in Millisekunden oder None."""
+        try:
+            t = time.perf_counter()
+            r = self._run("shell", "echo", "ok", capture=True)
+            if b"ok" in (r.stdout or b""):
+                return max(1, int((time.perf_counter() - t) * 1000))
+        except Exception:
+            pass
+        return None
+
     def shell_out(self, cmd):
         out = self._run("shell", cmd, capture=True)
         return out.stdout.decode(errors="ignore")
@@ -594,6 +606,23 @@ def find_yellow_button(img):
     return (best[1], best[2], best[3]) if best else None
 
 
+RESULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
+
+
+def result_fractions(img):
+    """Farbanteile im oberen/mittleren Bildbereich: (gelb, rot, blau). Grundlage der Sieg/Niederlage-Erkennung."""
+    h, w = img.shape[:2]
+    band = img[int(h * 0.05):int(h * 0.60), int(w * 0.10):int(w * 0.90)]
+    band = cv2.resize(band, (160, 90), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+    hh, ss, vv = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    n = float(hh.size)
+    yellow = ((hh >= 18) & (hh <= 34) & (ss > 150) & (vv > 190)).sum() / n
+    red = (((hh < 9) | (hh > 170)) & (ss > 150) & (vv > 120)).sum() / n
+    blue = ((hh >= 96) & (hh <= 130) & (ss > 110) & (vv > 110)).sum() / n
+    return yellow, red, blue
+
+
 class Bot:
     def __init__(self, serial, log):
         self.adb = Adb(serial)
@@ -611,6 +640,11 @@ class Bot:
         self._last_match = 0
         self._in_match = False
         self._other_since = None
+        self.on_result = None          # wird mit "win" / "loss" / "unknown" aufgerufen
+        self._match_first = None
+        self._last_match_frame = 0
+        self._menu_first = None
+        self._votes = [0, 0]
         # Status für die Anzeige
         self.s = dict(connected=None, state="–", enemies=0, matches=0,
                       action="–", error="–", ready=None, started=None)
@@ -632,6 +666,46 @@ class Bot:
 
     def pt(self, frac, size):
         return frac[0] * size[0], frac[1] * size[1]
+
+    # ---- Ergebnis (Sieg / Niederlage) ------------------------------------
+    def _vote(self, img):
+        y, r, b = result_fractions(img)
+        good = y + b
+        if good > 0.05 and good > r * 1.5:
+            self._votes[0] += 1
+        elif r > 0.05 and r > good * 1.5:
+            self._votes[1] += 1
+        return y, r, b
+
+    def _finish_result(self, img):
+        first, last = self._match_first, self._last_match_frame
+        self._match_first = None
+        self._menu_first = None
+        win, loss = self._votes
+        self._votes = [0, 0]
+        if first is None or last - first < 20:       # zu kurz: kein echtes Match
+            return
+        if win >= 2 and win > loss * 1.5:
+            res = "win"
+        elif loss >= 2 and loss > win * 1.5:
+            res = "loss"
+        else:
+            res = "unknown"
+        try:
+            y, r, b = result_fractions(img)
+            os.makedirs(RESULT_DIR, exist_ok=True)
+            name = f"{time.strftime('%Y%m%d_%H%M%S')}_{res}_y{y:.2f}_r{r:.2f}_b{b:.2f}.jpg"
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            if ok:
+                with open(os.path.join(RESULT_DIR, name), "wb") as f:
+                    f.write(buf.tobytes())
+            files = sorted(os.listdir(RESULT_DIR))
+            for old in files[:-40]:
+                os.remove(os.path.join(RESULT_DIR, old))
+        except Exception:
+            pass
+        if self.on_result:
+            self.on_result(res)
 
     def move(self, dx, dy, size, ms=250):
         n = math.hypot(dx, dy) or 1
@@ -761,6 +835,16 @@ class Bot:
             self._other_since = None
             self.s["state"] = "Menü"
             self.s["enemies"] = 0
+            if self._match_first is not None and now - self._last_match_frame < 150:
+                if self._menu_first is None:
+                    self._menu_first = now
+                self._vote(img)
+                decided = max(self._votes) >= 3 and min(self._votes) == 0
+                if now - self._menu_first < 2.5 and not decided:
+                    self.s["action"] = "Ergebnis wird gelesen ..."
+                    time.sleep(0.3)
+                    return
+                self._finish_result(img)
             if now - self.last_menu > 3:
                 self.adb.tap(btn[0], btn[1])
                 self.last_menu = now
@@ -773,6 +857,8 @@ class Bot:
         # Suche, Laden, Pop-ups: warten, bei langem Stillstand vorsichtig nachhelfen
         if state == "other":
             self._in_match = False
+            if self._match_first is not None and now - self._last_match_frame < 8:
+                self._vote(img)
             self.s["state"] = "Suche/Laden"
             self.s["enemies"] = 0
             if self._other_since is None:
@@ -793,6 +879,11 @@ class Bot:
 
         # ---- Match ----
         self._other_since = None
+        if self._match_first is None or now - self._last_match_frame > 150:
+            self._match_first = now
+            self._votes = [0, 0]
+        self._last_match_frame = now
+        self._menu_first = None
         me = find_bars(img, "green")
         enemies = find_bars(img, "red")
         self.s["enemies"] = len(enemies)
@@ -867,8 +958,8 @@ class App(tk.Tk):
             self.iconbitmap(os.path.join(os.path.dirname(os.path.abspath(__file__)), "jason_ai.ico"))
         except Exception:
             pass
-        self.geometry("660x840")
-        self.minsize(620, 680)
+        self.geometry("690x960")
+        self.minsize(640, 760)
         self.cfg = load_settings()
         self.theme = self.cfg.get("theme") if self.cfg.get("theme") in THEMES else "dark"
         self.P = THEMES[self.theme]
@@ -894,6 +985,12 @@ class App(tk.Tk):
         self.b_buttons = {}
         self.b_images = {}
         self.b_loading = False
+        st0 = self.cfg.get("stats") or {}
+        self.stats = dict(wins=int(st0.get("wins", 0)), losses=int(st0.get("losses", 0)),
+                          unknown=int(st0.get("unknown", 0)))
+        self.ping_ms = None
+        self._pinging = False
+        self.update_info = None
         self.sup = tk.BooleanVar(value=self.cfg["super"])
         self.update_url = tk.StringVar(value=self.cfg["update_url"])
         self.auto_update = tk.BooleanVar(value=self.cfg["auto_update"])
@@ -902,8 +999,8 @@ class App(tk.Tk):
         self.build_ui()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(500, self.refresh)
-        if self.auto_update.get() and self.update_url.get():
-            self.after(1200, lambda: self.start_update_check(True))   # erst wenn das Fenster läuft
+        self.after(1200, self._auto_update_tick)      # erst wenn das Fenster läuft
+        self.after(3000, self._ping_tick)
 
     # ---- Aussehen (Hell / Dunkel) --------------------------------------------
     def apply_theme(self, name=None):
@@ -928,6 +1025,10 @@ class App(tk.Tk):
         st.configure("Title.TLabel", background=P["bg"], foreground=P["fg"], font=("Segoe UI", 19, "bold"))
         st.configure("H2.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 11, "bold"))
         st.configure("Big.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 15, "bold"))
+        st.configure("Tile.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 20, "bold"))
+        st.configure("TileCap.TLabel", background=P["card"], foreground=P["muted"], font=("Segoe UI", 9))
+        st.configure("Banner.TFrame", background=P["accent"])
+        st.configure("Banner.TLabel", background=P["accent"], foreground="#ffffff", font=("Segoe UI", 10, "bold"))
         st.configure("Pill.TLabel", background=P["bg"], foreground=P["muted"], font=("Segoe UI", 10, "bold"))
 
         def button(style, bg, hover, fg="#ffffff", pad=(14, 9)):
@@ -1065,7 +1166,16 @@ class App(tk.Tk):
         self.btn_dark = ttk.Button(right, text="Dunkel", command=lambda: self.set_theme("dark"))
         self.btn_dark.pack(side="left")
         self.pill = ttk.Label(head, text="● Noch nicht verbunden", style="Pill.TLabel")
-        self.pill.pack(side="right", padx=16)
+        self.pill.pack(side="right", padx=(10, 16))
+        self.ping_lbl = ttk.Label(head, text="Ping –", style="Pill.TLabel")
+        self.ping_lbl.pack(side="right")
+
+        # Update-Hinweis: nur sichtbar, wenn es wirklich ein Update gibt
+        self.banner = ttk.Frame(self, style="Banner.TFrame", padding=(14, 8))
+        self.banner_txt = tk.StringVar(value="")
+        ttk.Label(self.banner, textvariable=self.banner_txt, style="Banner.TLabel").pack(side="left")
+        ttk.Button(self.banner, text="Jetzt installieren", style="Go.TButton",
+                   command=self.install_now).pack(side="right")
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=18, pady=(8, 18))
@@ -1086,15 +1196,29 @@ class App(tk.Tk):
     def _build_control_tab(self):
         t1 = self._page("Steuerung")
 
+        tiles = ttk.Frame(t1, style="Card.TFrame", padding=(10, 10))
+        tiles.pack(fill="x", pady=(0, 10))
+        self.tile_vars, self.tile_lbls = {}, {}
+        for i, (key, cap) in enumerate([("wins", "Siege"), ("losses", "Niederlagen"),
+                                        ("rate", "Siegquote"), ("ping", "Ping")]):
+            tiles.columnconfigure(i, weight=1, uniform="tile")
+            f = ttk.Frame(tiles, style="Card.TFrame")
+            f.grid(row=0, column=i, sticky="nsew")
+            self.tile_vars[key] = tk.StringVar(value="–")
+            lbl = ttk.Label(f, textvariable=self.tile_vars[key], style="Tile.TLabel")
+            lbl.pack()
+            ttk.Label(f, text=cap, style="TileCap.TLabel").pack()
+            self.tile_lbls[key] = lbl
+
         c1 = self.card(t1, "1 · Verbindung")
         row = ttk.Frame(c1, style="Card.TFrame")
         row.pack(fill="x")
         ttk.Entry(row, textvariable=self.serial).pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="Prüfen", command=self.check_connection).pack(side="left", padx=(8, 0))
         ttk.Button(row, text="ADB wählen …", command=self.select_adb).pack(side="left", padx=(8, 0))
-        ttk.Label(c1, style="CardMuted.TLabel", wraplength=540, justify="left", text=(
-            "BlueStacks: Zahnrad → Erweitert → ADB einschalten. "
-            "Die Adresse sucht die App beim Bereitmachen auch selbst.")).pack(anchor="w", pady=(8, 0))
+        ttk.Label(c1, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "BlueStacks: Zahnrad → Erweitert → ADB einschalten."
+            )).pack(anchor="w", pady=(6, 0))
 
         c2 = self.card(t1, "2 · Spiel")
         g = ttk.Frame(c2, style="Card.TFrame")
@@ -1125,7 +1249,7 @@ class App(tk.Tk):
         self.pick_cb.bind("<KeyRelease>", self._pick_typed)
         self.pick_cb.bind("<Return>", lambda e: self.pick_brawler(self.pick_var.get()))
         self.pick_cb.bind("<<ComboboxSelected>>", lambda e: self.pick_brawler(self.pick_var.get()))
-        self.pick_hint = tk.StringVar(value="Name eintippen und Enter drücken – oder aus der Liste wählen.")
+        self.pick_hint = tk.StringVar(value="")
         ttk.Label(g, textvariable=self.pick_hint, style="CardMuted.TLabel").grid(
             row=3, column=1, columnspan=2, sticky="w", pady=(2, 0))
 
@@ -1141,10 +1265,12 @@ class App(tk.Tk):
         ttk.Scale(sr, from_=0.10, to=0.40, variable=self.dist, command=self.on_dist,
                   style="Card.Horizontal.TScale").pack(side="left", fill="x", expand=True, padx=10)
         ttk.Label(sr, text="Fern", style="CardMuted.TLabel").pack(side="left")
-        ttk.Checkbutton(c3, text="Super automatisch einsetzen", variable=self.sup,
-                        command=self.on_sup, style="Card.TCheckbutton").pack(anchor="w")
-        ttk.Checkbutton(c3, text="Nach „Bereit machen“ automatisch losspielen",
-                        variable=self.auto_start, style="Card.TCheckbutton").pack(anchor="w")
+        cr = ttk.Frame(c3, style="Card.TFrame")
+        cr.pack(fill="x")
+        ttk.Checkbutton(cr, text="Super automatisch einsetzen", variable=self.sup,
+                        command=self.on_sup, style="Card.TCheckbutton").pack(side="left")
+        ttk.Checkbutton(cr, text="Nach „Bereit machen“ losspielen",
+                        variable=self.auto_start, style="Card.TCheckbutton").pack(side="left", padx=(18, 0))
 
         act = ttk.Frame(t1)
         act.pack(fill="x", pady=(0, 10))
@@ -1160,7 +1286,7 @@ class App(tk.Tk):
         hd.pack(fill="x", pady=(0, 8))
         ttk.Label(hd, text="Protokoll", style="H2.TLabel").pack(side="left")
         ttk.Button(hd, text="Leeren", style="Seg.TButton", command=self.clear_log).pack(side="right")
-        self.logbox = tk.Text(lc, height=6, state="disabled", relief="flat", wrap="word",
+        self.logbox = tk.Text(lc, height=5, state="disabled", relief="flat", wrap="word",
                               font=("Consolas", 9), borderwidth=0, padx=8, pady=6, highlightthickness=0)
         self.logbox.pack(fill="both", expand=True)
 
@@ -1235,10 +1361,11 @@ class App(tk.Tk):
                 lbl.grid(row=i, column=1, sticky="w", pady=2)
                 self.sv_lbl[key] = lbl
 
-        group("Allgemein", [("conn", "Verbindung"), ("bot", "Bot"), ("state", "Zustand"),
-                            ("ready", "Bereit")])
+        group("Allgemein", [("conn", "Verbindung"), ("ping", "Ping (ADB)"), ("bot", "Bot"),
+                            ("state", "Zustand"), ("ready", "Bereit")])
         group("Spiel", [("mode", "Modus"), ("brawler", "Brawler"), ("enemies", "Gegner sichtbar"),
-                        ("matches", "Matches gespielt"), ("time", "Laufzeit")])
+                        ("matches", "Matches gespielt"), ("wins", "Siege"), ("losses", "Niederlagen"),
+                        ("rate", "Siegquote"), ("unk", "Ergebnis unklar"), ("time", "Laufzeit")])
         group("Details", [("action", "Letzte Aktion"), ("error", "Letzter Fehler"),
                           ("version", "Version")])
         row = ttk.Frame(self.tab_status)
@@ -1247,18 +1374,33 @@ class App(tk.Tk):
             side="left", expand=True, fill="x", padx=(0, 6))
         ttk.Button(row, text="Debug-Screenshot speichern", command=self.debug_screenshot).pack(
             side="left", expand=True, fill="x", padx=(6, 0))
+        ttk.Button(self.tab_status, text="Statistik zurücksetzen (Siege / Niederlagen)",
+                   command=self.reset_stats).pack(fill="x", pady=(8, 0))
 
     def _build_update_tab(self):
         t3 = self._page("Updates")
+        self.upd_page = t3
         c1 = self.card(t3, "Version")
         ttk.Label(c1, text=f"Installiert: {VERSION}", style="Big.TLabel").pack(anchor="w")
-        ttk.Label(c1, style="CardMuted.TLabel", wraplength=540, justify="left", text=(
-            "Neue Versionen holt die App aus dem Internet. Vor jedem Update wird "
-            "eine Sicherung (jason_ai.py.bak) angelegt.")).pack(anchor="w", pady=(2, 10))
-        ttk.Button(c1, text="Nach Updates suchen", style="Accent.TButton",
-                   command=lambda: self.start_update_check(False)).pack(fill="x")
-        ttk.Checkbutton(c1, text="Beim Start automatisch nach Updates suchen",
-                        variable=self.auto_update, style="Card.TCheckbutton").pack(anchor="w", pady=(10, 0))
+        self.upd_text = tk.StringVar(value="Suche nach Updates …" if self.auto_update.get()
+                                     else "Automatische Suche ist aus.")
+        ttk.Label(c1, textvariable=self.upd_text, style="CardMuted.TLabel", wraplength=560,
+                  justify="left").pack(anchor="w", pady=(4, 0))
+        # Nur sichtbar, wenn es ein Update gibt
+        self.upd_new = ttk.Frame(c1, style="Card.TFrame")
+        self.upd_notes = tk.StringVar(value="")
+        ttk.Label(self.upd_new, textvariable=self.upd_notes, style="Card.TLabel", wraplength=560,
+                  justify="left").pack(anchor="w", pady=(8, 8))
+        self.btn_install = ttk.Button(self.upd_new, text="Jetzt installieren", style="Accent.TButton",
+                                      command=self.install_now)
+        self.btn_install.pack(fill="x")
+        ttk.Label(self.upd_new, style="CardMuted.TLabel", text=(
+            "Vor dem Update wird eine Sicherung (jason_ai.py.bak) angelegt.")).pack(anchor="w", pady=(6, 0))
+        row = self.upd_row = ttk.Frame(c1, style="Card.TFrame")
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Checkbutton(row, text="Automatisch suchen (beim Start und alle 30 Minuten)",
+                        variable=self.auto_update, style="Card.TCheckbutton").pack(side="left")
+        ttk.Button(row, text="Jetzt prüfen", command=lambda: self.start_update_check(False)).pack(side="right")
 
         c2 = self.card(t3, "Andere Wege")
         ttk.Button(c2, text="Update aus Datei …", command=self.update_from_file).pack(fill="x")
@@ -1294,6 +1436,7 @@ class App(tk.Tk):
         if self.bot is None:
             self.bot = Bot(self.serial.get().strip(), self.log)
             self.bot.serial_cb = lambda sv: self.after(0, lambda: self.serial.set(sv))
+            self.bot.on_result = lambda r: self.after(0, lambda: self._count_result(r))
             self.bot.brawler_class = self.brawler_class
             self.bot.apply_mode(self.mode_var.get())
         self.bot.adb.serial = self.serial.get().strip()
@@ -1387,38 +1530,100 @@ class App(tk.Tk):
         threading.Thread(target=self.check_updates, args=(silent, url), daemon=True).start()
 
     def check_updates(self, silent, url=""):
+        """Meldet sich nur, wenn es wirklich ein neueres Update gibt (kein Pop-up bei 'alles aktuell')."""
         if not url:
             if not silent:
-                self.after(0, lambda: messagebox.showinfo(
-                    "Updates", "Keine Update-Quelle festgelegt.\n"
-                               "Menü: Updates > Update-Quelle festlegen ..."))
+                self.after(0, lambda: self.upd_text.set("Keine Update-Quelle festgelegt."))
             return
         try:
             info = fetch_update_info(url)
-            new = info["version"]
-            if _ver(new) <= _ver(VERSION):
-                if not silent:
-                    self.after(0, lambda: messagebox.showinfo(
-                        "Updates", f"Du hast die neueste Version ({VERSION})."))
-                return
-            notes = info.get("notes", "")
-            dl = info["download"]
-
-            def ask():
-                if messagebox.askyesno(
-                        "Update verfügbar",
-                        f"Neue Version {new} (installiert: {VERSION}).\n\n{notes}\n\n"
-                        f"Quelle: {dl}\n\nJetzt installieren?"):
-                    try:
-                        install_update(dl)
-                        messagebox.showinfo("Update", "Update installiert. Die App startet neu.")
-                        self.on_close(restart=True)
-                    except Exception as e:
-                        messagebox.showerror("Update fehlgeschlagen", str(e))
-            self.after(0, ask)
+            newer = _ver(info["version"]) > _ver(VERSION)
         except Exception as e:
-            if not silent:
-                self.after(0, lambda err=e: messagebox.showerror("Updates", f"Prüfung fehlgeschlagen:\n{err}"))
+            self.after(0, lambda err=e: self.upd_text.set(
+                f"Prüfung fehlgeschlagen: {err}" if not silent else "Updates konnten gerade nicht geprüft werden."))
+            return
+        self.after(0, lambda: self._set_update(info if newer else None))
+
+    def _set_update(self, info):
+        self.update_info = info
+        if info:
+            self.banner_txt.set(f"⬆  Update {info['version']} verfügbar")
+            self.banner.pack(fill="x", padx=18, pady=(6, 0), before=self.tabs)
+            self.tabs.tab(self.upd_page, text="Updates ●")
+            self.upd_text.set(f"⬆ Neue Version {info['version']} ist verfügbar.")
+            self.upd_notes.set(info.get("notes", "") or "Verbesserungen und Fehlerbehebungen.")
+            self.upd_new.pack(fill="x", before=self.upd_row)
+        else:
+            self.banner.pack_forget()
+            self.tabs.tab(self.upd_page, text="Updates")
+            self.upd_new.pack_forget()
+            self.upd_text.set(f"✓ Du hast die neueste Version ({VERSION}).")
+
+    def _auto_update_tick(self):
+        if self.auto_update.get() and self.update_url.get().strip() and not self.update_info:
+            self.start_update_check(True)
+        self.after(30 * 60 * 1000, self._auto_update_tick)
+
+    def install_now(self):
+        info = self.update_info
+        if not info:
+            return
+        self.upd_text.set("Lade und installiere Update …")
+        self.btn_install.configure(state="disabled")
+
+        def done_ok():
+            messagebox.showinfo("Update", "Update installiert. Die App startet neu.")
+            self.on_close(restart=True)
+
+        def failed(err):
+            self.btn_install.configure(state="normal")
+            self.upd_text.set(f"Update fehlgeschlagen: {err}")
+            messagebox.showerror("Update fehlgeschlagen", str(err))
+
+        def work():
+            try:
+                install_update(info["download"])
+                self.after(0, done_ok)
+            except Exception as e:
+                self.after(0, lambda err=e: failed(err))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- Ping, Statistik ------------------------------------------------------
+    def _ping_tick(self):
+        b = self.bot
+        if b and b.s.get("connected") and not self.preparing:
+            if not self._pinging:
+                self._pinging = True
+                ser = b.adb.serial
+
+                def work():
+                    ms = Adb(ser).ping()
+                    self.after(0, lambda: self._ping_done(ms))
+                threading.Thread(target=work, daemon=True).start()
+        else:
+            self.ping_ms = None
+        self.after(4000, self._ping_tick)
+
+    def _ping_done(self, ms):
+        self._pinging = False
+        self.ping_ms = ms
+
+    def _count_result(self, res):
+        if res == "win":
+            self.stats["wins"] += 1
+            self.log("✓ Match gewonnen")
+        elif res == "loss":
+            self.stats["losses"] += 1
+            self.log("✗ Match verloren")
+        else:
+            self.stats["unknown"] += 1
+            self.log("Match beendet – Ergebnis nicht erkannt (z. B. Showdown)")
+        self._save()
+
+    def reset_stats(self):
+        if messagebox.askyesno("Statistik", "Siege, Niederlagen und unklare Ergebnisse auf 0 setzen?"):
+            self.stats = dict(wins=0, losses=0, unknown=0)
+            self._save()
 
     def update_from_clipboard(self):
         try:
@@ -1582,7 +1787,7 @@ class App(tk.Tk):
             self.pick_hint.set(f"{len(m)} Treffer – Enter wählt „{m[0]['name']}“." if m
                                else "Kein Brawler mit diesem Namen gefunden.")
         else:
-            self.pick_hint.set("Name eintippen und Enter drücken – oder aus der Liste wählen.")
+            self.pick_hint.set("")
 
     def pick_brawler(self, text):
         m = self._match_brawlers(text)
@@ -1821,6 +2026,22 @@ class App(tk.Tk):
             None if self.brawler_name else P["muted"])
         put("enemies", str(s.get("enemies", 0)))
         put("matches", str(s.get("matches", 0)))
+        w_, l_, u_ = self.stats["wins"], self.stats["losses"], self.stats["unknown"]
+        rate = f"{w_ * 100 // (w_ + l_)} %" if (w_ + l_) else "–"
+        put("wins", str(w_), P["ok"] if w_ else None)
+        put("losses", str(l_), P["err"] if l_ else None)
+        put("rate", rate)
+        put("unk", str(u_), P["muted"])
+        ms = self.ping_ms if c else None
+        ptxt = f"{ms} ms" if ms is not None else "–"
+        pcol = P["muted"] if ms is None else (P["ok"] if ms < 150 else (P["warn"] if ms < 400 else P["err"]))
+        put("ping", ptxt, pcol)
+        self.ping_lbl.configure(text=f"Ping {ptxt}", foreground=pcol)
+        for k, v in (("wins", str(w_)), ("losses", str(l_)), ("rate", rate), ("ping", ptxt)):
+            self.tile_vars[k].set(v)
+        self.tile_lbls["wins"].configure(foreground=P["ok"] if w_ else P["fg"])
+        self.tile_lbls["losses"].configure(foreground=P["err"] if l_ else P["fg"])
+        self.tile_lbls["ping"].configure(foreground=pcol if ms is not None else P["fg"])
         st = s.get("started")
         if running and st:
             t = int(time.time() - st)
@@ -1849,9 +2070,7 @@ class App(tk.Tk):
         self.dist_txt.set(f"{v:.2f}  ·  {dist_label(v)}")
         self.after(500, self.refresh)
 
-    def on_close(self, restart=False):
-        if self.bot:
-            self.bot.running = False
+    def _save(self):
         save_settings(dict(serial=self.serial.get().strip(), mode=self.mode_var.get(),
                            range=self.dist.get(), super=self.sup.get(),
                            update_url=self.update_url.get().strip(),
@@ -1861,7 +2080,13 @@ class App(tk.Tk):
                            brawler_name=self.brawler_name, brawler_class=self.brawler_class,
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
-                           use_proxy=self.use_proxy, trophies=self.trophies))
+                           use_proxy=self.use_proxy, trophies=self.trophies,
+                           stats=self.stats))
+
+    def on_close(self, restart=False):
+        if self.bot:
+            self.bot.running = False
+        self._save()
         self.destroy()
         if restart:
             subprocess.Popen([sys.executable, os.path.abspath(__file__)])

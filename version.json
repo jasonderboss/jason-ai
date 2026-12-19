@@ -1,5 +1,5 @@
 {
-  "version": "1.9.0",
+  "version": "1.10.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neue Brawler: Ruby, Rey, Donnerfrösche (Thunder Frogs) ergänzt."
+  "notes": "Neu: Ping, Siege/Niederlagen, Statistik-Kacheln, übersichtlicheres Layout. Updates erscheinen nur noch, wenn es wirklich eins gibt (Banner)."
 }
