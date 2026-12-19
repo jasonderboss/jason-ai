@@ -1,5 +1,5 @@
 {
-  "version": "1.12.0",
+  "version": "1.13.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neu: Fenster-Steuerung (Tastatur und Maus statt ADB): schnelles Bild, gleichzeitig laufen und zielen. Stoppen mit F8. Neuer Reiter Einstellungen."
+  "notes": "Neu: Gehirn - die KI wertet jedes Match aus (Schaden, Besiegt-Werden, Ergebnis), probiert pro Brawler kleine Änderungen aus und behält, was besser funktioniert. Neuer Reiter Gehirn."
 }

@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1209,7 +1209,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
                         k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="q",
-                        stats=dict(wins=0, losses=0, unknown=0))
+                        stats=dict(wins=0, losses=0, unknown=0), learn=True)
 
 
 def load_settings():
@@ -1874,6 +1874,282 @@ def result_fractions(img):
     return yellow, red, blue
 
 
+# ----------------------------------------------------------------------------
+# Gehirn: lernt nach jedem Match, was bei welchem Brawler besser funktioniert
+# ----------------------------------------------------------------------------
+BRAIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gehirn.json")
+# Gen: (Standard, Minimum, Maximum, Schrittweite beim Ausprobieren, Anzeigename)
+GENES = dict(
+    aggr=(0.0, -0.35, 0.35, 0.10, "Angriffslust"),
+    range=(1.0, 0.70, 1.35, 0.10, "Kampfabstand"),
+    retreat=(0.0, -0.15, 0.15, 0.05, "Rückzug ab Leben"),
+    strafe=(1.0, 0.60, 1.80, 0.20, "Ausweichen (Dauer)"),
+    lead=(1.0, 0.40, 1.60, 0.20, "Vorhalt beim Zielen"),
+    press=(0.40, 0.25, 0.60, 0.05, "Druck ab Gegnerleben"),
+)
+
+
+def default_genes():
+    return {k: v[0] for k, v in GENES.items()}
+
+
+def clamp_genes(g):
+    out = default_genes()
+    for k, (d, lo, hi, _sg, _n) in GENES.items():
+        try:
+            out[k] = round(max(lo, min(hi, float(g.get(k, d)))), 3)
+        except (TypeError, ValueError):
+            out[k] = d
+    return out
+
+
+CAND_BLOCK = 3
+
+
+def rnd_sign():
+    return random.random() < 0.5
+
+
+def match_score(result, m):
+    """0..1: Ergebnis zählt am meisten, dazu Schaden geteilt / bekommen und Überleben."""
+    base = {"win": 1.0, "loss": 0.0}.get(result, 0.5)
+    dealt, taken = float(m.get("dealt", 0)), float(m.get("taken", 0))
+    eff = dealt / (dealt + taken + 0.2)
+    surv = 1.0 - min(int(m.get("deaths", 0)), 3) / 3.0
+    return round(0.4 * base + 0.4 * eff + 0.2 * surv, 4)
+
+
+class Brain:
+    """Pro Brawler eine kleine Gruppe von Einstellungen ("Population"). Jede wird über mehrere Matches
+    bewertet; die beste (mit Vorsicht gegen Zufallstreffer) wird gespielt und leicht verändert."""
+
+    PRIOR_K = 3          # so viele "Durchschnitts-Matches" zählen als Vorsicht bei wenig Daten
+    POP_MAX = 10
+
+    def __init__(self, path=BRAIN_FILE):
+        self.path = path
+        self.lock = threading.Lock()
+        self.data = {"brawlers": {}, "lessons": [], "total": 0}
+        self.active = None
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict) and isinstance(d.get("brawlers"), dict):
+                self.data = {"brawlers": d["brawlers"], "lessons": list(d.get("lessons", []))[-60:],
+                             "total": int(d.get("total", 0))}
+        except Exception:
+            pass
+
+    def save(self):
+        try:
+            with self.lock:
+                tmp = self.path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(self.data, f, ensure_ascii=False, indent=1)
+                os.replace(tmp, self.path)
+        except Exception:
+            pass
+
+    def reset(self):
+        self.data = {"brawlers": {}, "lessons": [], "total": 0}
+        self.active = None
+        self.save()
+
+    def entry(self, name):
+        e = self.data["brawlers"].setdefault(name, {})
+        e.setdefault("matches", 0)
+        e.setdefault("wins", 0)
+        e.setdefault("losses", 0)
+        e.setdefault("tries", 0)
+        e.setdefault("accepted", 0)
+        e.setdefault("scores", [])
+        e.setdefault("rest", 0)
+        e.setdefault("next_id", 1)
+        e.setdefault("cand", None)
+        if not e.get("pop"):
+            e["pop"] = [dict(id=0, g=default_genes(), s=[])]
+            e["leader"] = 0
+        for m in e["pop"]:
+            m["g"] = clamp_genes(m.get("g") or {})
+        e["best"] = self.member(e, e["leader"])["g"] if self.member(e, e.get("leader")) else default_genes()
+        return e
+
+    @staticmethod
+    def member(e, mid):
+        for m in e["pop"]:
+            if m["id"] == mid:
+                return m
+        return None
+
+    def shrunk(self, e, m):
+        """Mittelwert der Bewertungen, bei wenig Daten Richtung Durchschnitt gezogen."""
+        sc = e["scores"][-40:]
+        prior = sum(sc) / len(sc) if sc else 0.5
+        return (sum(m["s"]) + self.PRIOR_K * prior) / (len(m["s"]) + self.PRIOR_K)
+
+    def best_avg(self, e):
+        m = self.member(e, e["leader"])
+        return self.shrunk(e, m) if m and m["s"] else None
+
+    def _pick_leader(self, e):
+        """Gibt True zurück, wenn die beste Einstellung gewechselt hat."""
+        cur = self.member(e, e["leader"])
+        cands = [m for m in e["pop"] if len(m["s"]) >= CAND_BLOCK]
+        if not cands:
+            return False
+        top = max(cands, key=lambda m: self.shrunk(e, m))
+        if top is not cur and (cur is None or self.shrunk(e, top) > self.shrunk(e, cur) + 0.02):
+            e["leader"] = top["id"]
+            return True
+        return False
+
+    def _mutate(self, e, rnd):
+        lead = self.member(e, e["leader"])
+        g = dict(lead["g"])
+        gen = e["accepted"]
+        decay = max(0.35, 1.0 / (1.0 + 0.12 * gen))
+        hint = e.pop("hint", None) or {}
+        keys = list(hint) or rnd.sample(list(GENES), 2)
+        for k in keys:
+            step = rnd.gauss(0, GENES[k][3] * decay * (2.0 if rnd.random() < 0.15 else 1.0))
+            g[k] = g[k] + step + hint.get(k, 0) * GENES[k][3] * 0.7     # Hinweis aus den Fehlern: Richtung
+        return clamp_genes(g)
+
+    def begin(self, name, rnd=random):
+        """Wählt die Einstellung für das nächste Match. Gibt (Gene, Art) zurück."""
+        e = self.entry(name)
+        lead = self.member(e, e["leader"])
+        if len(lead["s"]) < CAND_BLOCK:
+            mid, kind = lead["id"], "base"
+        elif e["cand"] is not None and self.member(e, e["cand"]) and len(self.member(e, e["cand"])["s"]) < CAND_BLOCK:
+            mid, kind = e["cand"], "cand"
+        elif e["rest"] > 0:
+            mid, kind = lead["id"], "best"
+        else:
+            g = self._mutate(e, rnd)
+            mid = e["next_id"]
+            e["next_id"] += 1
+            e["pop"].append(dict(id=mid, g=g, s=[]))
+            e["cand"] = mid
+            kind = "cand"
+        self.active = dict(name=name, mid=mid, kind=kind)
+        return dict(self.member(e, mid)["g"]), kind
+
+    def describe_change(self, name, genes):
+        best = self.entry(name)["best"]
+        parts = []
+        for k, (d, lo, hi, sg, label) in GENES.items():
+            if abs(genes[k] - best[k]) > 1e-6:
+                parts.append(f"{label} {best[k]:.2f}→{genes[k]:.2f}")
+        return ", ".join(parts)
+
+    def _lesson(self, name, text):
+        self.data["lessons"].append(dict(t=time.strftime("%d.%m. %H:%M"), brawler=name, text=text))
+        self.data["lessons"] = self.data["lessons"][-60:]
+
+    def end(self, name, result, m):
+        """Wertet ein beendetes Match aus. Gibt die Liste der Lektionen (Texte) zurück."""
+        e = self.entry(name)
+        act = self.active if self.active and self.active["name"] == name else dict(
+            name=name, mid=e["leader"], kind="best")
+        mem = self.member(e, act["mid"]) or self.member(e, e["leader"])
+        score = match_score(result, m)
+        out = []
+        e["matches"] += 1
+        self.data["total"] = self.data.get("total", 0) + 1
+        if result == "win":
+            e["wins"] += 1
+        elif result == "loss":
+            e["losses"] += 1
+        e["scores"] = (e["scores"] + [score])[-60:]
+        mem["s"] = (mem["s"] + [score])[-30:]
+        old_leader = e["leader"]
+        if act["kind"] == "cand":
+            if len(mem["s"]) >= CAND_BLOCK:
+                e["tries"] += 1
+                e["cand"], e["rest"] = None, CAND_BLOCK
+                before = self.shrunk(e, self.member(e, old_leader))
+                diff = self.describe_change(name, mem["g"])
+                if self._pick_leader(e):
+                    e["accepted"] += 1
+                    out.append(f"Neue beste Einstellung ({self.shrunk(e, mem):.2f} statt {before:.2f}): {diff}")
+                else:
+                    out.append(f"Versuch nicht besser ({self.shrunk(e, mem):.2f} statt {before:.2f}): {diff} - wird nicht übernommen")
+        else:
+            if e["rest"] > 0 and act["kind"] == "best":
+                e["rest"] -= 1
+            # Der bisher Beste kann auch absteigen, wenn er nur Glück hatte
+            if self._pick_leader(e):
+                out.append("Ein früherer Versuch hat sich als besser erwiesen - wechsle zu ihm")
+        # Population klein halten: schlechteste fertig bewertete Einstellungen entfernen
+        if len(e["pop"]) > self.POP_MAX:
+            keep = {e["leader"], e["cand"]}
+            pool = [m2 for m2 in e["pop"] if m2["id"] not in keep]
+            worst = min(pool, key=lambda m2: self.shrunk(e, m2) if m2["s"] else 9)
+            e["pop"] = [m2 for m2 in e["pop"] if m2 is not worst]
+        # Lektionen aus den Fehlern: erst wenn dasselbe Problem 3 Matches hintereinander auftritt,
+        # gibt es einen Hinweis für den nächsten Versuch (einzelne Matches sind zu zufällig)
+        st = e.setdefault("streak", {})
+        dealt, taken = float(m.get("dealt", 0)), float(m.get("taken", 0))
+        deaths = int(m.get("deaths", 0))
+        flags = dict(
+            risky=deaths >= 2 or (taken > 1.5 and dealt < taken * 0.7),
+            passive=m.get("frames", 0) > 40 and m.get("contact", 0) / max(1, m["frames"]) < 0.2,
+            solid=result == "win" and deaths == 0 and taken < 0.6,
+            miss=m.get("shots", 0) >= 20 and dealt / m["shots"] < 0.01)
+        for k, on in flags.items():
+            st[k] = st.get(k, 0) + 1 if on else 0
+        hint = e.setdefault("hint", {})
+        if st["risky"] >= 3:
+            st["risky"] = 0
+            hint.update(retreat=1, aggr=-1)
+            out.append("3 Matches hintereinander zu viel Schaden kassiert - nächster Versuch: früher zurückziehen")
+        if st["solid"] >= 3:
+            st["solid"] = 0
+            hint.update(aggr=1)
+            out.append("3 souveräne Siege hintereinander - nächster Versuch: etwas mutiger")
+        if st["passive"] >= 3:
+            st["passive"] = 0
+            hint.update(aggr=1, range=-1)
+            out.append("Wiederholt kaum Gegnerkontakt - nächster Versuch: aktiver nach Gegnern suchen")
+        if st["miss"] >= 3:
+            st["miss"] = 0
+            hint.update(lead=1 if rnd_sign() else -1)
+            out.append("Trefferquote dauerhaft niedrig - nächster Versuch: anderer Vorhalt")
+        if not hint:
+            e.pop("hint", None)
+        for t in out:
+            self._lesson(name, t)
+        self.active = None
+        self.save()
+        return out
+
+    def level(self):
+        n = self.data.get("total", 0)
+        for lim, nm in ((10, "Anfänger"), (50, "Lehrling"), (150, "Fortgeschritten"), (400, "Profi")):
+            if n < lim:
+                return nm
+        return "Meister"
+
+    def trend(self, name):
+        sc = self.entry(name)["scores"]
+        if len(sc) < 6:
+            return "noch zu wenig Daten"
+        k = min(5, len(sc) // 2)
+        a, b2 = sum(sc[-k:]) / k, sum(sc[-2 * k:-k]) / k
+        if a > b2 + 0.03:
+            return "wird besser ↑"
+        if a < b2 - 0.03:
+            return "wird schlechter ↓"
+        return "gleichbleibend →"
+
+
+BRAIN = Brain()
+
+
 class Bot:
     def __init__(self, serial, log):
         self.adb = Adb(serial)
@@ -1908,6 +2184,13 @@ class Bot:
         self._last_match_frame = 0
         self._menu_first = None
         self._votes = [0, 0]
+        self.brain = BRAIN
+        self.learn = True
+        self.genes = default_genes()
+        self._m = self._new_metrics()
+        self._prev_hp = None
+        self._last_hp = {}
+        self._bar_lost = None
         # Status für die Anzeige
         self.s = dict(connected=None, state="–", enemies=0, matches=0,
                       action="–", error="–", ready=None, started=None, my_hp=None, t_hp=None)
@@ -1919,12 +2202,49 @@ class Bot:
         self.range_frac, self.aggr = profile_for(name, self.brawler_class, self.brawler_name)
         self.use_super = p["super"]
 
+    @staticmethod
+    def _new_metrics():
+        return dict(dealt=0.0, taken=0.0, deaths=0, shots=0, frames=0, contact=0)
+
     def _reset_match(self):
         self.last_super = time.time()
         self._last_gadget = time.time()
         self.tracker.reset()
         self._me_maxw = 0.0
         self._retreating = False
+        self._m = self._new_metrics()
+        self._prev_hp = None
+        self._last_hp = {}
+        self._bar_lost = None
+        if self.learn:
+            try:
+                name = self.brawler_name or "Unbekannt"
+                self.genes, kind = self.brain.begin(name)
+                if kind == "cand":
+                    self.log("🧠 Neues Match - ich probiere etwas aus: " + self.brain.describe_change(name, self.genes))
+                elif kind == "base":
+                    self.log("🧠 Neues Match - erste Einstellung für diesen Brawler (Ausgangswert)")
+                else:
+                    self.log("🧠 Neues Match - ich spiele meine bisher beste Einstellung")
+            except Exception:
+                self.genes = default_genes()
+        else:
+            self.genes = default_genes()
+
+    def _learn_from_match(self, res, dur):
+        if not self.learn:
+            return
+        m = dict(self._m)
+        m["dur"] = dur
+        try:
+            name = self.brawler_name or "Unbekannt"
+            lessons = self.brain.end(name, res, m)
+            self.log(f"🧠 Match ausgewertet: {({'win':'Sieg','loss':'Niederlage'}).get(res,'unklar')} | "
+                     f"Schaden gemacht {m['dealt']:.1f}, kassiert {m['taken']:.1f}, besiegt {m['deaths']}x")
+            for t in lessons:
+                self.log("🧠 Gelernt: " + t)
+        except Exception as e:
+            self.log(f"Lernen fehlgeschlagen: {e}")
 
     def get_state(self, img):
         """'menu' = gelber Button da (Lobby/Ergebnis), 'match' = grüner Balken, sonst 'other'."""
@@ -1962,6 +2282,7 @@ class Bot:
             res = "loss"
         else:
             res = "unknown"
+        self._learn_from_match(res, last - first)
         try:
             y, r, b = result_fractions(img)
             os.makedirs(RESULT_DIR, exist_ok=True)
@@ -2009,6 +2330,8 @@ class Bot:
         self.adb.swipe(jx, jy, jx + dx / n * r, jy + dy / n * r, ms)
 
     def shoot(self, dx, dy, size, button=ATTACK, power=1.0):
+        if button == ATTACK:
+            self._m["shots"] += 1
         if self.direct:
             tx, ty = self._me_px[0] + dx, self._me_px[1] + dy
             if button == SUPER:
@@ -2160,6 +2483,7 @@ class Bot:
         # Lobby / Ergebnisbildschirm: gelben Button drücken (Spielen, Weiter, Nochmal)
         if state == "menu":
             self._in_match = False
+            self._bar_lost = None
             self._other_since = None
             self.s["state"] = "Menü"
             self.s["enemies"] = 0
@@ -2184,6 +2508,8 @@ class Bot:
 
         # Suche, Laden, Pop-ups: warten, bei langem Stillstand vorsichtig nachhelfen
         if state == "other":
+            if self._in_match and self._bar_lost is None:
+                self._bar_lost = now
             self._in_match = False
             if self._match_first is not None and now - self._last_match_frame < 8:
                 self._vote(img)
@@ -2213,6 +2539,12 @@ class Bot:
             self._reset_match()
         self._last_match_frame = now
         self._menu_first = None
+        if self._bar_lost is not None:
+            if 2.0 < now - self._bar_lost < 45:
+                self._m["deaths"] += 1
+                self._prev_hp = None
+                self._retreating = False
+            self._bar_lost = None
         greens = find_bars_w(img, "green")
         reds = find_bars_w(img, "red")
         self.s["state"] = "Match"
@@ -2231,6 +2563,18 @@ class Bot:
 
         tracks = self.tracker.update([(ex - mx, ey + off - my, ew) for ex, ey, ew in reds], now, w)
         self.s["enemies"] = len(tracks)
+        g = self.genes
+        self._m["frames"] += 1
+        if tracks:
+            self._m["contact"] += 1
+        if self._prev_hp is not None and my_hp < self._prev_hp - 0.02:
+            self._m["taken"] += self._prev_hp - my_hp
+        self._prev_hp = my_hp
+        for t in tracks:
+            ph = self._last_hp.get(t["id"])
+            if ph is not None and t["age"] >= 2 and t["hp"] < ph - 0.02:
+                self._m["dealt"] += ph - t["hp"]
+            self._last_hp[t["id"]] = t["hp"]
 
         if not tracks:
             self.s["t_hp"] = None
@@ -2243,7 +2587,7 @@ class Bot:
             return
         self._last_seen_enemy = now
 
-        want = self.range_frac * w
+        want = self.range_frac * w * g["range"]
         # Ziel: nah dran und möglichst verletzt
         tgt = min(tracks, key=lambda t: math.hypot(*t["pos"]) * (0.6 + 0.8 * t["hp"]))
         dx, dy = tgt["pos"]
@@ -2258,20 +2602,21 @@ class Bot:
         my_vel = (mv[0] * spd, mv[1] * spd) if now - mv[2] < 0.5 else (0.0, 0.0)
 
         # Rückzug / Druck anhand des Lebens
-        retreat_hp = max(0.2, min(0.5, 0.40 - 0.2 * (self.aggr - 0.5)))
+        aggr_g = max(0.05, min(0.98, self.aggr + g["aggr"]))
+        retreat_hp = max(0.12, min(0.6, 0.40 - 0.2 * (aggr_g - 0.5) + g["retreat"]))
         if self._retreating:
             if my_hp > 0.65:
                 self._retreating = False
         elif my_hp < retreat_hp or (n_close >= 2 and my_hp < 0.6):
             self._retreating = True
-        pressing = (not self._retreating) and t_hp < 0.4 and my_hp > 0.45
-        aggr = min(1.0, self.aggr + (0.35 if pressing else 0.0))
+        pressing = (not self._retreating) and t_hp < g["press"] and my_hp > 0.45
+        aggr = min(1.0, aggr_g + (0.35 if pressing else 0.0))
         band = want * (0.75 if pressing else 1.0)
 
         # Bewegung
         ux, uy = dx / dist, dy / dist
         if now > self._strafe[1]:
-            self._strafe = (random.choice((-1, 1)), now + random.uniform(0.5, 1.1))
+            self._strafe = (random.choice((-1, 1)), now + random.uniform(0.5, 1.1) * g["strafe"])
         side = self._strafe[0]
         if self._retreating:
             if dist > want * 2.0:
@@ -2303,7 +2648,7 @@ class Bot:
                 else:
                     tiles = dist / (w / TILES_ON_SCREEN)
                     tt = LATENCY + tiles / PROJ_TILES.get(proj, 9.0)
-                ox, oy = vx * tt, vy * tt
+                ox, oy = vx * tt * g["lead"], vy * tt * g["lead"]
                 cap = 0.16 * w
                 n = math.hypot(ox, oy)
                 if n > cap:
@@ -2425,6 +2770,7 @@ class App(tk.Tk):
         self.ping_ms = None
         self._pinging = False
         self.update_info = None
+        self.learn = tk.BooleanVar(value=bool(self.cfg.get("learn", True)))
         self.sup = tk.BooleanVar(value=self.cfg["super"])
         self.update_url = tk.StringVar(value=self.cfg["update_url"])
         self.auto_update = tk.BooleanVar(value=self.cfg["auto_update"])
@@ -2435,6 +2781,7 @@ class App(tk.Tk):
         self.after(500, self.refresh)
         self.after(1200, self._auto_update_tick)      # erst wenn das Fenster läuft
         self.after(3000, self._ping_tick)
+        self.after(1500, self._brain_tick)
 
     # ---- Aussehen (Hell / Dunkel) --------------------------------------------
     def apply_theme(self, name=None):
@@ -2623,6 +2970,7 @@ class App(tk.Tk):
         self._build_control_tab()
         self._build_brawler_tab()
         self._build_status_tab()
+        self._build_brain_tab()
         self._build_settings_tab()
         self._build_update_tab()
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
@@ -2823,6 +3171,70 @@ class App(tk.Tk):
         ttk.Button(self.tab_status, text="Statistik zurücksetzen (Siege / Niederlagen)",
                    command=self.reset_stats).pack(fill="x", pady=(8, 0))
 
+    def _build_brain_tab(self):
+        t = self._page("Gehirn")
+        c1 = self.card(t, "Lernen")
+        ttk.Checkbutton(c1, text="Die KI lernt aus jedem Match (empfohlen)", variable=self.learn,
+                        style="Card.TCheckbutton", command=lambda: self._sync_bot()).pack(anchor="w")
+        ttk.Label(c1, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Nach jedem Match wertet die KI aus: Sieg oder Niederlage, wie viel Schaden sie gemacht und "
+            "kassiert hat und wie oft sie besiegt wurde. Danach probiert sie pro Brawler kleine "
+            "Änderungen aus (z. B. früher zurückziehen, anderer Vorhalt) und behält, was besser "
+            "funktioniert. Je mehr Matches, desto besser wird sie. Das Gelernte steht in gehirn.json.")
+                  ).pack(anchor="w", pady=(6, 0))
+        c2 = self.card(t, "Gehirn")
+        self.bv = {}
+        g = ttk.Frame(c2, style="Card.TFrame")
+        g.pack(fill="x")
+        g.columnconfigure(1, weight=1)
+        for i, (k, label) in enumerate((("level", "Erfahrung"), ("total", "Matches gelernt"),
+                                        ("brawler", "Aktueller Brawler"), ("trend", "Entwicklung"),
+                                        ("genes", "Beste Einstellung"))):
+            ttk.Label(g, text=label, style="CardMuted.TLabel", width=18).grid(row=i, column=0, sticky="nw", pady=2)
+            self.bv[k] = tk.StringVar(value="–")
+            ttk.Label(g, textvariable=self.bv[k], style="Card.TLabel", wraplength=360,
+                      justify="left").grid(row=i, column=1, sticky="w", pady=2)
+        c3 = self.card(t, "Letzte Lektionen")
+        self.bv["lessons"] = tk.StringVar(value="Noch nichts gelernt - spiel ein paar Matches.")
+        ttk.Label(c3, textvariable=self.bv["lessons"], style="Card.TLabel", wraplength=560,
+                  justify="left").pack(anchor="w")
+        ttk.Button(t, text="Gehirn zurücksetzen (alles Gelernte löschen)",
+                   command=self.reset_brain).pack(fill="x", pady=(2, 0))
+
+    def reset_brain(self):
+        if messagebox.askyesno("Gehirn zurücksetzen", "Wirklich alles Gelernte löschen?"):
+            BRAIN.reset()
+            self._brain_update()
+
+    def _brain_update(self):
+        name = self.brawler_name or "Unbekannt"
+        d = BRAIN.data
+        e = d["brawlers"].get(name)
+        self.bv["level"].set(BRAIN.level())
+        self.bv["total"].set(str(d.get("total", 0)))
+        if not e or not e.get("matches"):
+            self.bv["brawler"].set(f"{name}: noch keine Matches")
+            self.bv["trend"].set("–")
+            self.bv["genes"].set("Standard (noch nichts gelernt)")
+        else:
+            n = e["matches"]
+            rate = int(100 * e["wins"] / max(1, e["wins"] + e["losses"]))
+            self.bv["brawler"].set(f"{name}: {n} Matches, {e['wins']} Siege / {e['losses']} Niederlagen ({rate}%)")
+            self.bv["trend"].set(f"{BRAIN.trend(name)} | {e['accepted']} von {e['tries']} Versuchen übernommen")
+            self.bv["genes"].set("\n".join(
+                f"{GENES[k][4]}: {e['best'][k]:+.2f}" if k in ("aggr", "retreat") else f"{GENES[k][4]}: {e['best'][k]:.2f}"
+                for k in GENES))
+        ls = d.get("lessons", [])[-6:][::-1]
+        if ls:
+            self.bv["lessons"].set("\n".join(f"{x['t']}  {x['brawler']}: {x['text']}" for x in ls))
+
+    def _brain_tick(self):
+        try:
+            self._brain_update()
+        except Exception:
+            pass
+        self.after(3000, self._brain_tick)
+
     def _build_settings_tab(self):
         t = self._page("Einstellungen")
         c1 = self.card(t, "Steuerungsart")
@@ -2984,6 +3396,7 @@ class App(tk.Tk):
             b.adb.serial = self.serial.get().strip()
         b.range_frac = self.dist.get()
         b.use_super = self.sup.get()
+        b.learn = self.learn.get()
 
     def on_mode(self):
         name = self.mode_var.get()
@@ -3779,7 +4192,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(),
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(),
                            crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
