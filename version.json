@@ -1,5 +1,5 @@
 {
-  "version": "1.13.4",
+  "version": "1.13.5",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Super = E, Hypercharge = Shift (getrennt). Neues Feld Hypercharge in den Einstellungen."
+  "notes": "Showdown: der Bot erkennt das Gift (blassgrüne Wolken), läuft nicht hinein und läuft heraus, wenn er schon drin ist."
 }

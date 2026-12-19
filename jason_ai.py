@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.13.4"
+VERSION = "1.13.5"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1410,6 +1410,41 @@ def find_bars_w(img, color):
     return res
 
 
+def find_gas(img, me):
+    """Showdown-Gift (helle, blassgrüne Wolken) erkennen. me = (x, y) der eigenen Figur im Bild.
+    Gibt None zurück, wenn kein Gift sichtbar ist, sonst ein Dict:
+    inside (steht im Gift), strength 0..1 (wie dicht am Gift), ax/ay (Fluchtrichtung nah),
+    gax/gay (Richtung weg vom gesamten Gift), total (Anteil Gift im Bild)."""
+    h, w = img.shape[:2]
+    sm = cv2.resize(img, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(sm, cv2.COLOR_BGR2HSV)
+    m = cv2.inRange(hsv, (38, 55, 185), (78, 150, 255))
+    hs, ws = m.shape
+    m[int(hs * 0.82):, int(ws * 0.62):] = 0          # Knöpfe unten rechts nicht mitzählen
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    ys, xs = np.nonzero(m)
+    total = len(xs) / float(hs * ws)
+    if total < 0.004:
+        return None
+    mx, my = me[0] / 4.0, me[1] / 4.0
+    dx, dy = xs - mx, ys - my
+    d = np.hypot(dx, dy) + 1e-6
+    r_in, r_near = 0.05 * ws, 0.22 * ws
+    f_in = float((d < r_in).sum()) / (math.pi * r_in * r_in)
+    sel = d < r_near
+    f_near = float(sel.sum()) / (math.pi * r_near * r_near)
+    ax = ay = 0.0
+    if sel.any():
+        wgt = 1.0 / d[sel]
+        ax, ay = -float((dx[sel] / d[sel] * wgt).sum()), -float((dy[sel] / d[sel] * wgt).sum())
+        n = math.hypot(ax, ay) or 1.0
+        ax, ay = ax / n, ay / n
+    gx, gy = -float(dx.mean()), -float(dy.mean())
+    gn = math.hypot(gx, gy) or 1.0
+    return dict(inside=f_in > 0.12, strength=min(1.0, f_near * 5.0), ax=ax, ay=ay,
+                gax=gx / gn, gay=gy / gn, total=total)
+
+
 # ----------------------------------------------------------------------------
 # Bot
 # ----------------------------------------------------------------------------
@@ -2216,6 +2251,8 @@ class Bot:
         self._last_hp = {}
         self._bar_lost = None
         self._last_hyper = 0.0
+        self._gas = None
+        self._gas_log = 0.0
         self._dt = 0.0                  # gemessene Dauer eines Durchlaufs (geglättet)
         # Status für die Anzeige
         self.s = dict(connected=None, state="–", enemies=0, matches=0,
@@ -2239,6 +2276,7 @@ class Bot:
         self.tracker.reset()
         self._me_maxw = 0.0
         self._retreating = False
+        self._gas = None
         self._m = self._new_metrics()
         self._prev_hp = None
         self._last_hp = {}
@@ -2347,6 +2385,16 @@ class Bot:
 
     def move(self, dx, dy, size, ms=250):
         n = math.hypot(dx, dy) or 1
+        g = self._gas
+        if g and (g["inside"] or g["strength"] > 0.15):      # Gift meiden
+            ux, uy = dx / n, dy / n
+            if g["inside"]:
+                ux, uy = g["ax"] or g["gax"], g["ay"] or g["gay"]
+            else:
+                k = 2.0 * g["strength"]
+                ux, uy = ux + g["ax"] * k, uy + g["ay"] * k
+            dx, dy = ux, uy
+            n = math.hypot(dx, dy) or 1
         self._mv = (dx / n, dy / n, time.time())
         self._moved = True
         if self.direct:
@@ -2588,6 +2636,14 @@ class Bot:
         my_hp = max(0.0, min(1.0, gw / self._me_maxw)) if self._me_maxw else 1.0
         self.s["my_hp"] = my_hp
 
+        try:
+            self._gas = find_gas(img, (mx, my))
+        except Exception:
+            self._gas = None
+        gas = self._gas
+        if gas and (gas["inside"] or gas["strength"] > 0.3) and now - self._gas_log > 6:
+            self._gas_log = now
+            self.log("☣ Gift in der Nähe - weiche aus" if not gas["inside"] else "☣ Im Gift - laufe heraus")
         tracks = self.tracker.update([(ex - mx, ey + off - my, ew) for ex, ey, ew in reds], now, w)
         self.s["enemies"] = len(tracks)
         g = self.genes
@@ -2605,6 +2661,10 @@ class Bot:
 
         if not tracks:
             self.s["t_hp"] = None
+            if gas and gas["total"] > 0.012:                 # Zone zieht zu: Richtung Mitte laufen
+                self.s["action"] = "Gift sichtbar - laufe von der Zone weg"
+                self.move(gas["gax"], gas["gay"], size, 350)
+                return
             self.s["action"] = "Kein Gegner - suche"
             if my_hp < 0.6 and now - self._last_seen_enemy < 5:
                 self.s["action"] = "Gegner weg - erhole mich"
