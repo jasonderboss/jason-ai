@@ -1,5 +1,5 @@
 {
-  "version": "1.25.0",
+  "version": "1.26.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Ranked-Wissen: 24 Ranked-Karten mit starken Picks, Bann-Vorschlägen und Draft-Regeln (Stand Dezember 2026). Im Tab Wissen nach Karte oder Modus suchen."
+  "notes": "Zeitmessung im Status-Tab (Bild holen, Eingabe, Analyse in ms) und Schnell-Modus für Eingaben in den Einstellungen."
 }

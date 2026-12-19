@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.25.0"
+VERSION = "1.26.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1702,7 +1702,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
                         k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift",
-                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, trophy_result=True)
+                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, trophy_result=True, fast_input=False)
 
 
 def load_settings():
@@ -2214,6 +2214,25 @@ def ct_byref(ct, obj):
     return ct.byref(obj)
 
 
+INPUT_SCALE = 1.0          # 0.5 = Schnell-Modus: halb so lange Pausen zwischen Maus- und Tastendrücken
+
+
+def _nap(sec):
+    time.sleep(max(0.008, sec * INPUT_SCALE))
+
+
+def _timed_input(fn):
+    """Misst, wie viel Zeit ein Eingabebefehl braucht (für die Zeitmessung im Status-Tab)."""
+    def wrap(self, *a, **k):
+        t0 = time.perf_counter()
+        try:
+            return fn(self, *a, **k)
+        finally:
+            self.in_acc = getattr(self, "in_acc", 0.0) + (time.perf_counter() - t0)
+    wrap.__name__ = fn.__name__
+    return wrap
+
+
 class WinBackend:
     """Gleiche Aufrufe wie Adb, aber über das BlueStacks-Fenster von Windows.
     Bewegung: Tasten W/A/S/D (gehalten), Zielen/Schießen: Maus, Super/Gadget: Tasten."""
@@ -2310,14 +2329,15 @@ class WinBackend:
     def can_input(self):
         return bool(self.hwnd and self.area and self.has_focus())
 
+    @_timed_input
     def tap(self, x, y):
         if not self.can_input():
             return
         sx, sy = self._screen(x, y)
         self.api.mouse_move(sx, sy)
-        time.sleep(0.03)
+        _nap(0.03)
         self.api.mouse_button(True)
-        time.sleep(0.05)
+        _nap(0.05)
         self.api.mouse_button(False)
 
     def swipe(self, *a, **k):          # wird im Fensterbetrieb nicht benutzt
@@ -2364,22 +2384,24 @@ class WinBackend:
             pass
 
     # ---- Zielen / Schießen / Fähigkeiten --------------------------------------------
+    @_timed_input
     def aim_attack(self, tx, ty):
         if not self.can_input():
             return
         sx, sy = self._screen(tx, ty)
         self.api.mouse_move(sx, sy)
-        time.sleep(0.012)
+        _nap(0.012)
         vk = parse_key(self.keys.get("k_attack", "space"))
         if vk:                                  # Angriffstaste (BlueStacks: Leertaste, Maus zielt)
             self.api.key(vk, True)
-            time.sleep(0.03)
+            _nap(0.03)
             self.api.key(vk, False)
         else:                                   # Feld leer = linke Maustaste
             self.api.mouse_button(True)
-            time.sleep(0.04)
+            _nap(0.04)
             self.api.mouse_button(False)
 
+    @_timed_input
     def aim_super(self, tx, ty):
         if not self.can_input():
             return
@@ -2388,28 +2410,30 @@ class WinBackend:
             return
         sx, sy = self._screen(tx, ty)
         self.api.mouse_move(sx, sy)
-        time.sleep(0.02)
+        _nap(0.02)
         for vk in vks:                     # z. B. Shift+E: erst Shift halten, dann E
             self.api.key(vk, True)
-            time.sleep(0.03)
-        time.sleep(0.05)
+            _nap(0.03)
+        _nap(0.05)
         for vk in reversed(vks):
             self.api.key(vk, False)
 
+    @_timed_input
     def press_hyper(self):
         vks = parse_combo(self.keys.get("k_hyper", ""))
         if vks and self.can_input():
             for vk in vks:
                 self.api.key(vk, True)
-            time.sleep(0.05)
+            _nap(0.05)
             for vk in reversed(vks):
                 self.api.key(vk, False)
 
+    @_timed_input
     def press_gadget(self):
         vk = parse_key(self.keys["k_gadget"])
         if vk and self.can_input():
             self.api.key(vk, True)
-            time.sleep(0.05)
+            _nap(0.05)
             self.api.key(vk, False)
 
     def stop_pressed(self):
@@ -3954,6 +3978,16 @@ class Bot:
                 t0 = time.perf_counter()
                 self.step()
                 dt = time.perf_counter() - t0
+                try:
+                    cap = float(getattr(self.adb, "last_ms", None) or 0)
+                    inp = getattr(self.adb, "in_acc", 0.0) * 1000
+                    self.adb.in_acc = 0.0
+                    ana = max(0.0, dt * 1000 - cap - inp)
+                    for k, v in (("ms_cap", cap), ("ms_in", inp), ("ms_ana", ana)):
+                        old = self.s.get(k)
+                        self.s[k] = v if old is None else 0.85 * old + 0.15 * v
+                except Exception:
+                    pass
                 self._dt = dt if not self._dt else 0.85 * self._dt + 0.15 * dt
                 self.s["fps"] = 1.0 / self._dt if self._dt > 0 else None
             except Exception as e:
@@ -4030,6 +4064,7 @@ class App(tk.Tk):
         self.learn = tk.BooleanVar(value=bool(self.cfg.get("learn", True)))
         self.record = tk.BooleanVar(value=bool(self.cfg.get("record", True)))
         self.trophy_result = tk.BooleanVar(value=bool(self.cfg.get("trophy_result", True)))
+        self.fast_input = tk.BooleanVar(value=bool(self.cfg.get("fast_input", False)))
         self._tbase = {}                 # Trophäen-Stand pro Brawler vor dem Match
         self._tpending = 0               # Anzahl laufender Ergebnis-Abfragen
         self._tnote = False
@@ -4473,7 +4508,7 @@ class App(tk.Tk):
                 lbl.grid(row=i, column=1, sticky="w", pady=2)
                 self.sv_lbl[key] = lbl
 
-        group("Allgemein", [("conn", "Verbindung"), ("ping", "Ping (ADB)"), ("fps", "Tempo (Bilder/s)"), ("bot", "Bot"),
+        group("Allgemein", [("conn", "Verbindung"), ("ping", "Ping (ADB)"), ("fps", "Tempo (Bilder/s)"), ("ms", "Zeit pro Bild (ms)"), ("bot", "Bot"),
                             ("state", "Zustand"), ("ready", "Bereit")])
         group("Spiel", [("mode", "Modus"), ("brawler", "Brawler"), ("enemies", "Gegner sichtbar"),
                         ("matches", "Matches gespielt"), ("hp", "Leben (ich / Ziel)"), ("wins", "Siege"), ("losses", "Niederlagen"),
@@ -4774,6 +4809,12 @@ class App(tk.Tk):
 
     def _build_settings_tab(self):
         t = self._page("Einstellungen")
+        cf = self.card(t, "Eingabe-Tempo")
+        ttk.Checkbutton(cf, text="Schnell-Modus: kürzere Pausen bei Schüssen und Fähigkeiten", variable=self.fast_input,
+                        style="Card.TCheckbutton", command=self._save).pack(anchor="w")
+        ttk.Label(cf, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Halbiert die Wartezeit zwischen Mausbewegung und Tastendruck. Die KI zielt und schießt schneller. "
+            "Wenn BlueStacks Schüsse verschluckt, wieder ausschalten. Gilt ab dem nächsten Start.")).pack(anchor="w", pady=(4, 0))
         cs = self.card(t, "Siegerkennung")
         ttk.Checkbutton(cs, text="Sieg oder Niederlage nach Trophäen entscheiden", variable=self.trophy_result,
                         style="Card.TCheckbutton", command=self._save).pack(anchor="w")
@@ -4974,6 +5015,8 @@ class App(tk.Tk):
             b.adb.serial = self.serial.get().strip()
         b.range_frac = self.dist.get()
         b.use_super = self.sup.get()
+        global INPUT_SCALE
+        INPUT_SCALE = 0.5 if self.fast_input.get() else 1.0
         b.learn = self.learn.get()
         b.record = self.record.get()
         b.rec.enabled = b.record
@@ -5979,6 +6022,10 @@ class App(tk.Tk):
             put("time", f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}")
         fps = s.get("fps")
         put("fps", f"{fps:.1f} pro Sekunde" if running and fps else "–")
+        if running and s.get("ms_cap") is not None:
+            put("ms", f"Bild holen {s['ms_cap']:.0f} · Eingabe {s['ms_in']:.0f} · Analyse und Rest {s['ms_ana']:.0f}")
+        else:
+            put("ms", "–")
         put("action", s.get("action", "–"))
         err = s.get("error", "–")
         put("error", err, P["err"] if err not in ("–", "") else P["muted"])
@@ -6014,7 +6061,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), trophy_result=self.trophy_result.get(),
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(),
                            crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
