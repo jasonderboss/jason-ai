@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.8.3"
+VERSION = "1.9.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -203,6 +203,51 @@ USER_BRAWLERS = ("emz, mortis, kit, sirius, rico, glowy, trunk, bull, piper, bo,
     "clancy, sam, bolt, rey, vince, donnerfrösche, ruby").split(", ")
 
 
+# Neue Brawler, die in der Internet-Liste noch fehlen können (werden nur ergänzt, wenn sie dort nicht vorkommen)
+EXTRA_BRAWLERS = [
+    dict(name="Ruby", cls="Damage Dealer", rarity="Mythic", rrank=4, rcolor="#e61e25",
+         alias="ruby", skip=("ruby",)),
+    dict(name="Rey", cls="Marksman", rarity="Mythic", rrank=4, rcolor="#e61e25",
+         alias="rey", skip=("rey",)),
+    dict(name="Donnerfrösche", cls="Artillery", rarity="Legendary", rrank=5, rcolor="#fff11e",
+         alias="thunder frogs thunderfrogs", skip=("frog", "donner")),
+]
+
+
+def add_extra_brawlers(lst):
+    out = list(lst)
+    names = [norm_name(b["name"]) for b in out]
+    for i, e in enumerate(EXTRA_BRAWLERS):
+        if any(any(k == n if k == "rey" else k in n for n in names) for k in e["skip"]):
+            continue
+        b = {k: v for k, v in e.items() if k != "skip"}
+        b.update(id=-(i + 1), urls=[], placeholder=True)
+        out.append(b)
+    return out
+
+
+def make_placeholder_png(path, name, color):
+    """Einfaches Bild mit Anfangsbuchstaben, solange es kein Original-Bild gibt."""
+    try:
+        h = (color or "#7060e0").lstrip("#")
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        img = np.zeros((128, 128, 3), np.uint8)
+        img[:] = (b, g, r)
+        letter = (name[:1] or "?").upper()
+        (tw, th), _ = cv2.getTextSize(letter, cv2.FONT_HERSHEY_DUPLEX, 3.0, 5)
+        cv2.putText(img, letter, ((128 - tw) // 2, (128 + th) // 2), cv2.FONT_HERSHEY_DUPLEX,
+                    3.0, (30, 30, 30), 5, cv2.LINE_AA)
+        ok, buf = cv2.imencode(".png", img)
+        if ok:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(buf.tobytes())
+            return path
+    except Exception:
+        pass
+    return None
+
+
 HIDDEN_NAMES = ("buzzlightyear", "rsus")      # diese Einträge werden nicht angezeigt
 
 
@@ -257,6 +302,7 @@ def fetch_trophies(tag, key, use_proxy=True):
     for b in data.get("brawlers", []):
         try:
             out[int(b["id"])] = int(b.get("trophies", 0))
+            out["n:" + norm_name(b.get("name", ""))] = int(b.get("trophies", 0))
         except (KeyError, TypeError, ValueError):
             continue
     if not out:
@@ -333,6 +379,8 @@ def ensure_brawler_image(b):
     path = brawler_image_path(b)
     if os.path.exists(path) and os.path.getsize(path) > 100:
         return path
+    if b.get("placeholder"):
+        return make_placeholder_png(path, b["name"], b.get("rcolor"))
     os.makedirs(IMG_DIR, exist_ok=True)
     for u in b.get("urls", []):
         try:
@@ -841,7 +889,8 @@ class App(tk.Tk):
         self.player_tag = self.cfg.get("player_tag", "")
         self.api_key = self.cfg.get("api_key", "")
         self.use_proxy = bool(self.cfg.get("use_proxy", True))
-        self.trophies = {int(k): v for k, v in (self.cfg.get("trophies") or {}).items()}
+        self.trophies = {(int(k) if str(k).lstrip("-").isdigit() else k): v
+                         for k, v in (self.cfg.get("trophies") or {}).items()}
         self.b_buttons = {}
         self.b_images = {}
         self.b_loading = False
@@ -1148,7 +1197,7 @@ class App(tk.Tk):
         ttk.Button(bar2, text="Trophäen laden …", command=self.trophy_dialog).pack(side="right")
         self.b_count = tk.StringVar(value="")
         ttk.Label(bar2, textvariable=self.b_count, style="Muted.TLabel").pack(side="right", padx=(0, 12))
-        ttk.Label(t_b, text="Suchfeld oben: Name, Klasse oder Seltenheit eintippen (z. B. Tank, Legendär). Enter wählt den ersten Treffer.",
+        ttk.Label(t_b, text="Suche: Name, Klasse oder Seltenheit. Enter wählt den ersten Treffer.",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
 
         wrap = ttk.Frame(t_b, style="Card.TFrame", padding=8)
@@ -1433,7 +1482,8 @@ class App(tk.Tk):
             self.b_status.set("Liste konnte nicht geladen werden. Klicke auf Neu laden.\n" + err)
             self.log("✗ Brawler-Liste: " + err)
             return
-        lst = [b for b in lst if not is_hidden(b["name"])]
+        lst = add_extra_brawlers([b for b in lst if not is_hidden(b["name"])])
+        lst.sort(key=lambda b: b["name"].lower())
         self.brawlers = lst
         for w in self.b_grid.winfo_children():
             w.destroy()
@@ -1503,7 +1553,7 @@ class App(tk.Tk):
             btn.grid_forget()
         i = 0
         for b in self._sorted_brawlers():
-            hay = " ".join([b["name"], b.get("cls") or "", b.get("rarity") or "",
+            hay = " ".join([b["name"], b.get("alias", ""), b.get("cls") or "", b.get("rarity") or "",
                             RARITY_DE.get((b.get("rarity") or "").lower(), "")]).lower()
             if q and q not in hay:
                 continue
@@ -1516,9 +1566,10 @@ class App(tk.Tk):
         q = norm_name(text)
         if not q:
             return []
-        exact = [b for b in self.brawlers if norm_name(b["name"]) == q]
-        starts = [b for b in self.brawlers if norm_name(b["name"]).startswith(q) and b not in exact]
-        inside = [b for b in self.brawlers if q in norm_name(b["name"]) and b not in exact + starts]
+        nm = lambda b: [norm_name(b["name"])] + [norm_name(a) for a in b.get("alias", "").split()]
+        exact = [b for b in self.brawlers if q in nm(b)]
+        starts = [b for b in self.brawlers if any(n.startswith(q) for n in nm(b)) and b not in exact]
+        inside = [b for b in self.brawlers if any(q in n for n in nm(b)) and b not in exact + starts]
         return exact + starts + inside
 
     def _pick_typed(self, e=None):
@@ -1542,8 +1593,17 @@ class App(tk.Tk):
         self.pick_var.set(m[0]["name"])
         self.pick_hint.set(f"✓ {m[0]['name']} ausgewählt.")
 
-    def _btn_text(self, b):
+    def _tr(self, b):
         t = self.trophies.get(b["id"])
+        if t is None:
+            for a in [b["name"]] + b.get("alias", "").split():
+                t = self.trophies.get("n:" + norm_name(a))
+                if t is not None:
+                    break
+        return t
+
+    def _btn_text(self, b):
+        t = self._tr(b)
         return b["name"] + (f"\n{t} Tr." if t is not None else "")
 
     def _sorted_brawlers(self):
@@ -1557,9 +1617,9 @@ class App(tk.Tk):
             return sorted(lst, key=lambda b: (sign * b.get("rrank", -1), key_name(b)))
         if mode in (SORTS[4], SORTS[5]):
             sign = -1 if mode == SORTS[4] else 1
-            have = [b for b in lst if b["id"] in self.trophies]
-            rest = [b for b in lst if b["id"] not in self.trophies]
-            have.sort(key=lambda b: (sign * self.trophies[b["id"]], key_name(b)))
+            have = [b for b in lst if self._tr(b) is not None]
+            rest = [b for b in lst if self._tr(b) is None]
+            have.sort(key=lambda b: (sign * self._tr(b), key_name(b)))
             return have + sorted(rest, key=key_name)
         return sorted(lst, key=key_name)
 
@@ -1611,6 +1671,7 @@ class App(tk.Tk):
                 self.log("✗ Trophäen: " + err)
                 return
             self.trophies = data
+            self.log(f"✓ Trophäen für {len([k for k in data if isinstance(k, int)])} Brawler geladen")
             for b in self.brawlers:
                 btn = self.b_buttons.get(b["id"])
                 if btn is not None:
@@ -1619,7 +1680,6 @@ class App(tk.Tk):
                 self.sort_var.set(SORTS[4])
             self.filter_brawlers()
             self._update_selection_view()
-            self.log(f"✓ Trophäen für {len(data)} Brawler geladen")
             win.destroy()
         ttk.Button(f, text="Trophäen laden", style="Accent.TButton", command=go).pack(fill="x")
 
@@ -1647,8 +1707,7 @@ class App(tk.Tk):
             rar = RARITY_DE.get((cur.get("rarity") or "").lower(), cur.get("rarity") or "")
             self.sel_cls.set(f"Klasse: {self.brawler_class or 'unbekannt'}"
                              + (f" · Seltenheit: {rar}" if rar else "")
-                             + (f" · {self.trophies[self.brawler_id]} Trophäen"
-                                if self.brawler_id in self.trophies else "")
+                             + (f" · {self._tr(cur)} Trophäen" if cur and self._tr(cur) is not None else "")
                              + ". Der Bot passt Abstand und Angriffslust daran an.")
             self.ctl_name.set(self.brawler_name)
             self.ctl_cls.set(self.brawler_class or "Klasse unbekannt")
