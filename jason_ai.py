@@ -27,7 +27,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -275,11 +275,17 @@ def _ver(v):
     return tuple(int(p) for p in str(v).strip().split(".") if p.isdigit())
 
 
+def fresh(url):
+    """Hängt einen Zeitstempel an, damit GitHub nicht eine alte, zwischengespeicherte Datei liefert."""
+    return url + ("&" if "?" in url else "?") + "t=" + str(int(time.time()))
+
+
 def fetch_update_info(url):
     """version.json: {"version": "1.2.0", "download": "https://.../brawl_bot.py", "notes": "..."}"""
     if not url.startswith("https://"):
         raise ValueError("Die Update-Quelle muss mit https:// beginnen.")
-    with urllib.request.urlopen(url, timeout=10) as r:
+    req = urllib.request.Request(fresh(url), headers={"Cache-Control": "no-cache", "User-Agent": "JasonAI"})
+    with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -300,7 +306,8 @@ def install_from_text(text):
 def install_update(download_url):
     if not download_url.startswith("https://"):
         raise ValueError("Download-Link muss mit https:// beginnen.")
-    with urllib.request.urlopen(download_url, timeout=20) as r:
+    req = urllib.request.Request(fresh(download_url), headers={"Cache-Control": "no-cache", "User-Agent": "JasonAI"})
+    with urllib.request.urlopen(req, timeout=20) as r:
         src = r.read()
     install_from_text(src.decode("utf-8"))
 

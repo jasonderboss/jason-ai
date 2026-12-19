@@ -1,5 +1,5 @@
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Brawler-Tab war leer: behoben. Zweite Datenquelle, Fehlertext bei Problemen, Bilder werden automatisch passend verkleinert."
+  "notes": "Updates kommen jetzt sofort an (kein Warten mehr auf GitHub). Brawler-Tab war leer: behoben."
 }
