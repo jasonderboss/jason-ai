@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -201,6 +201,14 @@ USER_BRAWLERS = ("emz, mortis, kit, sirius, rico, glowy, trunk, bull, piper, bo,
     "gigi, darryl, lou, wendy, sandy, cordelius, 8-bit, jae-yong, damian, tick, kenji, otis, berry, willow, "
     "rosa, lola, poco, barley, buzz, gene, byron, eve, mr.p, ollie, melodie, chuck, janet, pam, draco, alli, "
     "clancy, sam, bolt, rey, vince, donnerfrösche, ruby").split(", ")
+
+
+HIDDEN_NAMES = ("buzzlightyear", "rsus")      # diese Einträge werden nicht angezeigt
+
+
+def is_hidden(name):
+    n = re.sub(r"[^a-z0-9]", "", str(name).lower())
+    return any(h in n for h in HIDDEN_NAMES)
 
 
 def norm_name(n):
@@ -1125,6 +1133,8 @@ class App(tk.Tk):
         cb.pack(side="left")
         cb.bind("<<ComboboxSelected>>", lambda e: self.filter_brawlers())
         ttk.Button(bar2, text="Trophäen laden …", command=self.trophy_dialog).pack(side="right")
+        self.b_count = tk.StringVar(value="")
+        ttk.Label(bar2, textvariable=self.b_count, style="Muted.TLabel").pack(side="right", padx=(0, 12))
         ttk.Label(t_b, text="Suche nach Name, Klasse oder Seltenheit (z. B. Tank, Sniper, Legendär)",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
 
@@ -1410,6 +1420,7 @@ class App(tk.Tk):
             self.b_status.set("Liste konnte nicht geladen werden. Klicke auf Neu laden.\n" + err)
             self.log("✗ Brawler-Liste: " + err)
             return
+        lst = [b for b in lst if not is_hidden(b["name"])]
         self.brawlers = lst
         for w in self.b_grid.winfo_children():
             w.destroy()
@@ -1484,6 +1495,8 @@ class App(tk.Tk):
                 continue
             self.b_buttons[b["id"]].grid(row=i // cols, column=i % cols, padx=2, pady=2, sticky="n")
             i += 1
+        total = len(self.brawlers)
+        self.b_count.set(f"{total} Brawler" if i == total else f"{i} von {total} Brawlern")
 
     def _btn_text(self, b):
         t = self.trophies.get(b["id"])
