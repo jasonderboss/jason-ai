@@ -1,5 +1,5 @@
 {
-  "version": "1.26.0",
+  "version": "1.27.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Zeitmessung im Status-Tab (Bild holen, Eingabe, Analyse in ms) und Schnell-Modus für Eingaben in den Einstellungen."
+  "notes": "Mehr Wissen (Karten-Elemente, Kampf-Rechnung, Ausweichen, Super, Klassen-Konter, Teamspiel, Showdown-Verlauf, Hot Zone, Heist, Fehler) und Modus-Gedächtnis: Die KI lernt pro Spielmodus, welche Haltung am besten ist."
 }

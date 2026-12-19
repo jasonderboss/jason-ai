@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.26.0"
+VERSION = "1.27.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -294,6 +294,96 @@ WISSEN_MECHANIK = [
         "Wenn der Gegner schwach ist (unter etwa 35 % Leben) und man selbst nicht, sofort nachsetzen. Wenn man selbst schwach ist, aufhören, auch wenn der Gegner fast tot ist.",
     ]),
 ]
+
+WISSEN_MECHANIK.extend([
+    ("Karten-Elemente", [
+        "Büsche (hohes Gras) verstecken Brawler. Gegner sehen dich erst, wenn sie sehr nah sind oder du angreifst. Fässer und ähnliche Verstecke wirken oft wie Büsche.",
+        "Mauern und Felsen blockieren Bewegung und die meisten Geschosse. Manche Mauern sind zerstörbar, dann zählt, wer sie zuerst für sich nutzt.",
+        "Zäune und Wasser blockieren die Bewegung, aber nicht die Geschosse. Dort kann man schießen, ohne dass der Gegner herüberkommt.",
+        "Wurfgeschosse und manche Super fliegen über Mauern. Wer hinter einer Mauer steht, ist gegen sie nicht sicher.",
+        "Auf einigen Karten gibt es Teleporter und Sprungbretter. Sie sind schnelle Wege, aber man ist beim Benutzen kurz berechenbar.",
+        "In Engstellen und Ecken kann man sich nur schlecht ausweichend bewegen. Offene Flächen sind gut zum Ausweichen, aber schlecht gegen Fernkämpfer.",
+    ]),
+    ("Kampf-Rechnung", [
+        "Wer mehr Leben hat und gleich viel Schaden macht, gewinnt ein Duell. Schon 20 % mehr Leben entscheidet knappe Duelle.",
+        "Wer zuerst trifft, hat oft den Vorteil. Nicht blind losschießen, sondern auf die Reichweite warten.",
+        "Treffen ist wichtiger als schießen: Ein Schuss, der trifft, ist mehr wert als drei, die daneben gehen.",
+        "Schüsse sind nicht sofort da. Bei langsamen Geschossen muss man dorthin zielen, wo der Gegner sein wird (Vorhalten). Läuft der Gegner geradeaus, trifft Vorhalten. Wechselt er oft die Richtung, wird das unzuverlässig.",
+        "Gegen Gegner, die nur geradeaus laufen, lohnt sich Vorhalten. Gegen Gegner, die ständig die Richtung wechseln, lohnt sich ein Schuss in die Mitte ihrer Bewegung oder Abwarten.",
+        "Eine Lücke im Gegnerfeuer ist der beste Moment, um anzugreifen: Wenn der Gegner nachlädt, ist er verwundbar.",
+        "Nach einem Kampf sofort die Lage prüfen: Leben, Munition, Gegner in der Nähe. Dann entscheiden, ob heilen, weiterkämpfen oder fliehen.",
+    ]),
+    ("Ausweichen", [
+        "Seitlich zur Schussrichtung laufen (Strafen) ist die wirksamste Verteidigung. Geradeaus auf den Gegner zu oder von ihm weg zu laufen macht dich leicht zu treffen.",
+        "Unregelmäßig laufen: Wer in festem Rhythmus links-rechts läuft, wird vorhergesagt. Gelegentlich stehenbleiben oder die Richtung früher wechseln.",
+        "Gegen schnelle Geschosse hilft nur Deckung oder Abstand. Gegen langsame Geschosse und Wurfgeschosse hilft Bewegung.",
+        "Gegen Wurfgeschosse zeigt ein Kreis auf dem Boden, wohin sie fallen. Den Kreis verlassen, bevor das Geschoss landet.",
+        "Super-Geschosse und Dashs der Gegner sind meist gut zu erkennen. Dagegen nicht in einer Reihe laufen, sondern seitlich ausweichen.",
+    ]),
+    ("Super klug einsetzen", [
+        "Eine Super ist am meisten wert, wenn sie mehrere Gegner trifft, einen Kampf beendet oder das eigene Überleben sichert.",
+        "Super-Ladung nicht verschwenden, wenn der Gegner mit seiner Super gerade bereit ist. Wer zuerst seine Super einsetzt, wird oft vom Gegner ausgekontert.",
+        "Dash-Supers sind zum Heranbringen und zum Fliehen da. Als Fluchtmittel sind sie besser als zum Angriff mit wenig Leben.",
+        "Heil-Supers sind am besten, wenn Verbündete zusammenstehen und verletzt sind. Im Solo-Showdown heilen sie vor allem einen selbst.",
+        "Hypercharge zu Kampfbeginn zünden, wenn mindestens ein Gegner in Reichweite ist. Eine Hypercharge allein zu zünden und dann ohne Ziel zu stehen, ist verschwendet.",
+        "Gadgets nicht aufsparen, bis das Match vorbei ist. Besser früh einsetzen, wo sie Wirkung haben, solange noch Ladungen da sind.",
+    ]),
+    ("Klassen-Konter", [
+        "Fernkämpfer und Scharfschützen sind stark gegen langsame Tanks, solange sie Abstand halten. Gegen Assassinen und schnelle Brawler sind sie anfällig.",
+        "Assassinen jagen Fernkämpfer, Werfer und Scharfschützen. Gegen Tanks und Gegner mit viel Leben haben sie es schwer.",
+        "Tanks gewinnen im Nahkampf und gegen Assassinen, wenn sie sie erwischen. Gegen Werfer und Scharfschützen verlieren sie ohne Deckung.",
+        "Werfer (Wurfgeschosse) sind gut gegen Gegner hinter Mauern und gegen langsame Tanks. Sie sind schwach gegen schnelle Brawler, die ihnen nahekommen.",
+        "Unterstützer heilen und stärken das Team. Sie sind allein schwach, im Team sehr wertvoll. Gegen sie hilft, sie zuerst auszuschalten.",
+        "Kontrolleure halten Gebiete mit Fallen und Wänden. Gegen sie hilft Abstand und Schaden aus großer Entfernung.",
+        "Faustregel: Wer schneller ist, entscheidet die Distanz. Wer langsamer ist, braucht Deckung oder Mauern.",
+    ]),
+    ("Duo und Teamspiel", [
+        "Im Duo und in 3-gegen-3 den Verbündeten nicht aus den Augen verlieren. Wer alleine ist, wird zuerst angegriffen.",
+        "Zusammen den gleichen Gegner angreifen. Zwei Angreifer auf einen Gegner gewinnen fast immer.",
+        "Wenn ein Teammitglied unter Druck ist, hilft man am besten, indem man den Gegner von der Seite angreift.",
+        "Nicht gleichzeitig zurückziehen und angreifen: Einer deckt, einer heilt. Zusammen abgestimmt handeln.",
+        "Wer als Letzter im Team übrig ist, spielt vorsichtig: Position und Rückzug, nicht Heldentaten.",
+    ]),
+    ("Showdown-Verlauf", [
+        "Früh (erste Minute): Kisten aufbrechen und Power-Würfel sammeln, Kämpfe vermeiden, außer sie sind sicher zu gewinnen.",
+        "Mitte: Gift im Blick halten, mit den gesammelten Würfeln Gegner jagen, die auch viele Würfel haben, und Beute einsammeln.",
+        "Spät: Die Mitte halten, Gegner sich gegenseitig schwächen lassen. Wer ausgeruht und mit viel Leben dasteht, gewinnt.",
+        "Nach jedem Kampf kurz heilen, bevor der nächste Gegner kommt. Viele Siege entstehen, weil man als Zweiter in den Kampf geht.",
+        "Wenn zwei Gegner kämpfen, ist der Moment danach der beste: Der Sieger ist angeschlagen.",
+        "Auf Würfel am Boden achten: Wer sie holt, ohne Gegner in der Nähe, wird stärker, ohne zu kämpfen.",
+    ]),
+    ("Hot Zone", [
+        "Zwei Teams kämpfen um Zonen auf der Karte. Wer eine Zone allein besetzt, sammelt Punkte. Stehen beide Teams drin, bekommt keiner Punkte.",
+        "Zone halten ist wichtiger als Abschüsse. Ein Verteidiger in der Zone ist mehr wert als ein Angreifer, der Gegner hinterherjagt.",
+        "Wer die Zone verlässt, um zu jagen, schenkt dem Gegner Punkte. Nur herausgehen, wenn es einen sicheren Abschuss gibt.",
+        "Wurfgeschosse und Kontrolle sind stark, weil man Gegner in der Zone nicht stehen lassen muss.",
+    ]),
+    ("Heist im Detail", [
+        "Angreifer sollten Schaden auf den Safe bündeln. Wer den Safe aus der Entfernung beschießt, ohne gesehen zu werden, ist stark.",
+        "Verteidiger sollten nicht am Safe kleben, sondern Angreifer früh abfangen. Wer mitten im Kampf ist, hält den Safe länger.",
+        "Der Safe regeneriert nicht von allein. Jeder Schaden bleibt. Deshalb ist früher Druck wichtig.",
+        "Super zum Mauern-Öffnen oder zum direkten Schaden auf den Safe sind in Heist besonders wertvoll.",
+    ]),
+    ("Fehler und was sie bedeuten", [
+        "Im Gift gestorben (gift): Früher zur Mitte laufen und die Giftgrenze im Auge behalten.",
+        "Von mehreren Gegnern besiegt (mehrere): In Gruppen nicht alleine laufen. Früher zurückziehen, wenn zwei Gegner nah sind.",
+        "Munition leer (munition): Munition vor dem Kampf prüfen. Nicht ohne Ziel schießen.",
+        "Leichtsinn (leichtsinn): Mit wenig Leben nicht nachsetzen. Nach einem Treffer erst heilen.",
+        "Zu spät zurückgezogen (rueckzug): Rückzug früher ansetzen, bevor das Leben unter 35 % fällt.",
+        "Zu wenig Schaden gemacht (wenig_schaden): Reichweite halten, Treffer sicherstellen, Munition nicht verschwenden.",
+        "Nahkampf verloren (nahkampf): Gegen starke Nahkämpfer Abstand halten oder Deckung suchen.",
+        "Das Gehirn merkt sich diese Fehler pro Brawler und passt Reichweite, Aggressivität, Rückzug und Munitionsdisziplin an.",
+    ]),
+    ("Wie die KI lernt", [
+        "Nach jedem Match vergleicht die KI Schaden, Treffer, Tode, Munition und Sieg, und probiert danach leicht abgewandelte Einstellungen aus. Bessere Werte bleiben, schlechtere werden verworfen.",
+        "Während des Kampfes wählt sie alle 1,4 Sekunden eine Haltung (normal, nachsetzen, Abstand halten, Rückzug). Wie gut die Haltung war, zählt sie an Schaden, erlittenem Schaden und Toden.",
+        "Ihr Taktik-Gedächtnis ist dreistufig: Erfahrung mit dem Brawler, Erfahrung im aktuellen Spielmodus und Erfahrung mit allen Brawlern. Wenig Erfahrung wird aus den allgemeineren Stufen aufgefüllt.",
+        "Vorwissen (Klasse, Lebenslage, Gegnerleben) gibt der Taktik Startwerte. Eigene Erfahrung überstimmt das Vorwissen nach wenigen Matches.",
+        "Je mehr Matches sie spielt, desto weniger probiert sie zufällig aus und desto stärker nutzt sie das, was funktioniert.",
+        "Sie lernt nur, solange „KI lernt mit“ in den Einstellungen an ist. Das Gehirn liegt in der Datei gehirn.json neben der App.",
+    ]),
+])
+
 
 WISSEN_KLASSEN = {
     "Damage Dealer": ("Allrounder mit hohem Schaden auf mittlere Distanz.",
@@ -2722,31 +2812,38 @@ class Brain:
                 if acts:
                     tb.setdefault("0", [4, 0.0])
 
-    def tact_value(self, name, state, a):
-        """Geschätzter Wert einer Haltung (bei wenig Daten Richtung Durchschnitt über alle Brawler gezogen)."""
+    def tact_value(self, name, state, a, mode=None):
+        """Geschätzter Wert einer Haltung. Bei wenig Daten zieht er Richtung Modus-Erfahrung, dann Richtung
+        Durchschnitt über alle Brawler (Brawler > Modus > alle)."""
         n, sm = self._tq(name, state).get(str(a), [0, 0.0])
         gn, gs = self._tq("*", state).get(str(a), [0, 0.0])
-        gm = gs / gn if gn else 0.0
-        return (sm + 2.0 * gm) / (n + 2.0), n
+        pm = gs / gn if gn else 0.0
+        extra = 0.0
+        if mode:
+            mn, ms = self._tq("#" + mode, state).get(str(a), [0, 0.0])
+            if mn:
+                pm = (ms + 2.0 * pm) / (mn + 2.0)
+                extra = min(mn, 12) / 2.0           # viel Modus-Erfahrung zählt, auch wenn der Brawler neu ist
+        return (sm + 2.0 * pm) / (n + 2.0), n + extra
 
-    def tact_choose(self, name, state, allowed, rnd=random):
+    def tact_choose(self, name, state, allowed, rnd=random, mode=None):
         with self.mlock:
             tot = sum(self._tq(name, state).get(str(a), [0, 0.0])[0] for a in allowed)
             eps = max(0.05, 0.25 / (1.0 + tot / 15.0))          # anfangs viel ausprobieren, später kaum noch
             if len(allowed) > 1 and rnd.random() < eps:
                 return rnd.choice(allowed)
-            best, bv = 0, self.tact_value(name, state, 0)[0]
+            best, bv = 0, self.tact_value(name, state, 0, mode)[0]
             for a in allowed:
                 if a == 0:
                     continue
-                v, n = self.tact_value(name, state, a)
+                v, n = self.tact_value(name, state, a, mode)
                 if n >= 3 and v > bv + 0.03:                     # nur wenn deutlich besser als "normal"
                     best, bv = a, v
             return best
 
-    def tact_update(self, name, state, a, r):
+    def tact_update(self, name, state, a, r, mode=None):
         with self.mlock:
-            for key in (name, "*"):
+            for key in ((name, "*", "#" + mode) if mode else (name, "*")):
                 cell = self._tq(key, state).setdefault(str(a), [0, 0.0])
                 cell[0] += 1
                 cell[1] += float(r)
@@ -3288,7 +3385,7 @@ class Bot:
         dth = m["deaths"] - tw["m0"][2]
         r = max(-1.5, min(1.5, dd - 1.2 * tk - 0.5 * dth))
         try:
-            self.brain.tact_update(tw["name"], tw["s"], tw["a"], r)
+            self.brain.tact_update(tw["name"], tw["s"], tw["a"], r, tw.get("mode"))
         except Exception:
             return
         m["plays"].append([tw["s"], tw["a"], round(r, 2)])
@@ -3297,7 +3394,7 @@ class Bot:
         if dth > 0:                               # der Zug davor war wohl mitschuld
             prev = m["plays"][-2] if len(m["plays"]) >= 2 else None
             if prev:
-                self.brain.tact_update(tw["name"], prev[0], prev[1], -0.4)
+                self.brain.tact_update(tw["name"], prev[0], prev[1], -0.4, tw.get("mode"))
 
     def _tactic(self, now, dist, want, my_hp, t_hp, n_close):
         """Wählt für ca. 1,4 s eine Haltung (0 normal, 1 nachsetzen, 2 Abstand, 3 Rückzug)."""
@@ -3315,10 +3412,10 @@ class Bot:
         if my_hp < 0.75:
             allowed.append(3)
         try:
-            a = self.brain.tact_choose(name, st, allowed)
+            a = self.brain.tact_choose(name, st, allowed, mode=self.mode)
         except Exception:
             a = 0
-        self._tw = dict(t=now, s=st, a=a, name=name, m0=(self._m["dealt"], self._m["taken"], self._m["deaths"]))
+        self._tw = dict(t=now, s=st, a=a, name=name, mode=self.mode, m0=(self._m["dealt"], self._m["taken"], self._m["deaths"]))
         self._m["st"][a] += 1
         return a
 
