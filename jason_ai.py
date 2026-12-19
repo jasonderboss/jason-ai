@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.30.0"
+VERSION = "1.31.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -4175,7 +4175,7 @@ class Bot:
                     sd = 1 if pa < pb else -1
             except Exception:
                 pass
-            self._strafe = (sd, now + random.triangular(0.25, 1.1, 0.5) * g["strafe"])
+            self._strafe = (sd, now + random.triangular(0.18, 0.85, 0.35) * g["strafe"])
         side = self._strafe[0]
         if self._retreating:
             if dist > want * 2.0:

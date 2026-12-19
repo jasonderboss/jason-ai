@@ -1,5 +1,5 @@
 {
-  "version": "1.30.0",
+  "version": "1.31.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Bessere Bewegung: Wegwahl meidet andere Gegner, Gegnergruppen und gemerkte Wände, ruhigere Richtung, Ausweichen zur sicheren Seite."
+  "notes": "Schnelleres Ausweichen nach Profi-Clips: Seitenwechsel beim Strafen im Schnitt etwa 0,3 bis 0,5 s statt 0,6 s."
 }
