@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.14.1"
+VERSION = "1.15.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1896,7 +1896,8 @@ def ensure_mss(log=None):
 
 
 class Tracker:
-    """Verfolgt Gegner über mehrere Bilder: Position relativ zu mir, Geschwindigkeit, Leben."""
+    """Verfolgt Gegner über mehrere Bilder in Weltkoordinaten (Kamera/Eigenbewegung herausgerechnet):
+    Position relativ zu mir, echte Geschwindigkeit, Leben, ob das Ziel stillsteht (z. B. eine Kiste)."""
 
     def __init__(self):
         self.tracks = []
@@ -1905,32 +1906,38 @@ class Tracker:
     def reset(self):
         self.tracks, self._next = [], 1
 
-    def update(self, dets, now, w):
-        """dets: Liste (rx, ry, balkenbreite). Gibt die in diesem Bild gesehenen Tracks zurück."""
+    def update(self, dets, now, w, cam=(0.0, 0.0)):
+        """dets: Liste (rx, ry, balkenbreite) relativ zu mir; cam = zurückgelegter Weg der eigenen Figur.
+        Gibt die in diesem Bild gesehenen Tracks zurück."""
         gate = 0.16 * w
         for tr in self.tracks:
             tr["seen"] = False
         for rx, ry, bw in sorted(dets, key=lambda d: math.hypot(d[0], d[1])):
+            wx, wy = rx + cam[0], ry + cam[1]
             best, bd = None, gate
             for tr in self.tracks:
                 if tr["seen"]:
                     continue
-                d = math.hypot(rx - tr["pos"][0], ry - tr["pos"][1])
+                dt = min(0.5, max(0.0, now - tr["t"]))
+                d = math.hypot(wx - (tr["wpos"][0] + tr["vel"][0] * dt), wy - (tr["wpos"][1] + tr["vel"][1] * dt))
                 if d < bd:
                     best, bd = tr, d
             if best is None:
-                self.tracks.append(dict(id=self._next, pos=(rx, ry), vel=(0.0, 0.0), t=now, maxw=bw,
-                                        hp=1.0, age=1, seen=True))
+                self.tracks.append(dict(id=self._next, pos=(rx, ry), wpos=(wx, wy), first=(wx, wy), t0=now,
+                                        vel=(0.0, 0.0), t=now, maxw=bw, hp=1.0, age=1, seen=True,
+                                        static=False))
                 self._next += 1
                 continue
             dt = now - best["t"]
-            if 0.08 < dt < 1.5:
-                raw = ((rx - best["pos"][0]) / dt, (ry - best["pos"][1]) / dt)
+            if 0.05 < dt < 1.5:
+                raw = ((wx - best["wpos"][0]) / dt, (wy - best["wpos"][1]) / dt)
                 best["vel"] = (0.5 * best["vel"][0] + 0.5 * raw[0], 0.5 * best["vel"][1] + 0.5 * raw[1])
-            best["pos"], best["t"], best["seen"] = (rx, ry), now, True
+            best["wpos"], best["pos"], best["t"], best["seen"] = (wx, wy), (rx, ry), now, True
             best["age"] += 1
             best["maxw"] = max(best["maxw"], bw)
             best["hp"] = max(0.0, min(1.0, bw / best["maxw"])) if best["maxw"] else 1.0
+            moved = math.hypot(wx - best["first"][0], wy - best["first"][1])
+            best["static"] = best["age"] >= 8 and now - best["t0"] > 1.5 and moved < 0.04 * w
         self.tracks = [t for t in self.tracks if t["seen"] or now - t["t"] < 1.2]
         return [t for t in self.tracks if t["seen"]]
 
@@ -2256,7 +2263,18 @@ def estimate_shift(prev, cur):
         r = cv2.matchTemplate(cur, t, cv2.TM_CCOEFF_NORMED)
         _, mv, _, loc = cv2.minMaxLoc(r)
         if mv > best[2]:
-            best = (loc[0] - x0, loc[1] - y0, float(mv))
+            fx, fy = float(loc[0]), float(loc[1])
+            if 0 < loc[0] < r.shape[1] - 1:                      # Teilpixel-Genauigkeit (Parabel um den Höchstwert)
+                l_, c_, r_ = float(r[loc[1], loc[0] - 1]), float(r[loc[1], loc[0]]), float(r[loc[1], loc[0] + 1])
+                dn = l_ - 2 * c_ + r_
+                if dn < -1e-6:
+                    fx += max(-0.5, min(0.5, 0.5 * (l_ - r_) / dn))
+            if 0 < loc[1] < r.shape[0] - 1:
+                u_, c_, d_ = float(r[loc[1] - 1, loc[0]]), float(r[loc[1], loc[0]]), float(r[loc[1] + 1, loc[0]])
+                dn = u_ - 2 * c_ + d_
+                if dn < -1e-6:
+                    fy += max(-0.5, min(0.5, 0.5 * (u_ - d_) / dn))
+            best = (fx - x0, fy - y0, float(mv))
     return best
 
 
@@ -2392,6 +2410,10 @@ class Bot:
         self._slide_side = 1
         self._spd_samples = []
         self._mode = (True, 0.0)
+        self._cam = (0.0, 0.0)          # zurückgelegter Weg der eigenen Figur in dieser Runde (Pixel)
+        self._prev_me = None
+        self._lock_id = None
+        self._hit_t = 0.0
         self._dmg = collections.deque(maxlen=30)
         self._dt = 0.0                  # gemessene Dauer eines Durchlaufs (geglättet)
         # Status für die Anzeige
@@ -2427,6 +2449,10 @@ class Bot:
         self._blocked = None
         self._blk_n = 0
         self._spd_samples = []
+        self._cam = (0.0, 0.0)
+        self._prev_me = None
+        self._lock_id = None
+        self._hit_t = 0.0
         self._dmg.clear()
         self._m = self._new_metrics()
         self._prev_hp = None
@@ -2599,7 +2625,24 @@ class Bot:
         gray = small_gray(img)
         prev, self._prev_gray = self._prev_gray, (gray, now)
         cmd = self._prev_cmd
-        if prev is None or cmd is None or prev[0].shape != gray.shape:
+        pme, self._prev_me = self._prev_me, self._me_px
+        if prev is None or prev[0].shape != gray.shape:
+            self._blk_n = 0
+            return
+        dtc = now - prev[1]
+        measured = False
+        if 0.03 < dtc < 0.8:                              # Eigenweg aus Bildverschiebung + Verschiebung der Figur im Bild
+            sx0, sy0, resp0 = estimate_shift(prev[0], gray)
+            if resp0 >= 0.5:
+                dx_ = -sx0 * float(SHRINK) + ((self._me_px[0] - pme[0]) if pme else 0.0)
+                dy_ = -sy0 * float(SHRINK) + ((self._me_px[1] - pme[1]) if pme else 0.0)
+                self._cam = (self._cam[0] + dx_, self._cam[1] + dy_)
+                measured = True
+        if not measured and cmd is not None and 0.03 < dtc < 0.8 and now - cmd[2] < 0.7 \
+                and not (self._blocked and now < self._blocked[2]):
+            sp = self._speed(w) * dtc                      # nicht messbar: Befehl annehmen
+            self._cam = (self._cam[0] + cmd[0] * sp, self._cam[1] + cmd[1] * sp)
+        if cmd is None:
             self._blk_n = 0
             return
         dt = now - prev[1]
@@ -2911,7 +2954,7 @@ class Bot:
         if gas and (gas["inside"] or gas["strength"] > 0.3) and now - self._gas_log > 6:
             self._gas_log = now
             self.log("☣ Gift in der Nähe - weiche aus" if not gas["inside"] else "☣ Im Gift - laufe heraus")
-        tracks = self.tracker.update([(ex - mx, ey + off - my, ew) for ex, ey, ew in reds], now, w)
+        tracks = self.tracker.update([(ex - mx, ey + off - my, ew) for ex, ey, ew in reds], now, w, self._cam)
         self.s["enemies"] = len(tracks)
         g = self.genes
         self._m["frames"] += 1
@@ -2920,6 +2963,9 @@ class Bot:
         if self._prev_hp is not None and my_hp < self._prev_hp - 0.02:
             self._m["taken"] += self._prev_hp - my_hp
             self._dmg.append((now, self._prev_hp - my_hp))
+            if now - self._hit_t > 0.5:                      # getroffen: Richtung wechseln, Ausweichen verstärken
+                self._hit_t = now
+                self._strafe = (-self._strafe[0], now + random.uniform(0.5, 0.9))
             if sum(d for t_, d in self._dmg if now - t_ < 2.5) > 0.4:
                 self._clip("viel_schaden", dict(hp=round(my_hp, 2)))
         self._prev_hp = my_hp
@@ -2946,17 +2992,20 @@ class Bot:
 
         want = self.range_frac * w * g["range"]
         # Ziel: nah dran und möglichst verletzt
-        tgt = min(tracks, key=lambda t: math.hypot(*t["pos"]) * (0.6 + 0.8 * t["hp"]))
+        def _prio(t):
+            k = math.hypot(*t["pos"]) * (0.6 + 0.8 * t["hp"])
+            if t.get("static"):
+                k *= 1.8                       # stillstehend = meist Kiste: echte Gegner zuerst
+            if t["id"] == self._lock_id:
+                k *= 0.75                      # beim Ziel bleiben statt jedes Bild zu wechseln
+            return k
+        tgt = min(tracks, key=_prio)
+        self._lock_id = tgt["id"]
         dx, dy = tgt["pos"]
         dist = math.hypot(dx, dy) or 1.0
         t_hp = tgt["hp"]
         self.s["t_hp"] = t_hp
-        n_close = sum(1 for t in tracks if math.hypot(*t["pos"]) < want * 1.6)
-
-        # Eigene Bewegung (für die Vorhersage) und Lauftempo
-        spd = self._speed(w)
-        mv = self._mv
-        my_vel = (mv[0] * spd, mv[1] * spd) if now - mv[2] < 0.5 else (0.0, 0.0)
+        n_close = sum(1 for t in tracks if not t.get("static") and math.hypot(*t["pos"]) < want * 1.6)
 
         # Rückzug / Druck anhand des Lebens
         aggr_g = max(0.05, min(0.98, self.aggr + g["aggr"]))
@@ -2973,7 +3022,7 @@ class Bot:
         # Bewegung
         ux, uy = dx / dist, dy / dist
         if now > self._strafe[1]:
-            self._strafe = (random.choice((-1, 1)), now + random.uniform(0.5, 1.1) * g["strafe"])
+            self._strafe = (random.choice((-1, 1)), now + random.triangular(0.25, 1.1, 0.5) * g["strafe"])
         side = self._strafe[0]
         if self._retreating:
             if dist > want * 2.0:
@@ -2999,13 +3048,16 @@ class Bot:
         # Verzögerung bis der Schuss wirkt: gemessene Schleifenzeit + Eingabe (Fenster) bzw. fest (ADB)
         lat = max(0.08, min(0.35, self._dt + 0.05)) if self.direct and self._dt else LATENCY
         ax, ay = dx, dy
-        if tgt["age"] >= 2:
-            vx, vy = tgt["vel"][0] + my_vel[0], tgt["vel"][1] + my_vel[1]
+        if tgt["age"] >= 2 and not tgt.get("static"):
+            vx, vy = tgt["vel"]                           # echte Geschwindigkeit des Gegners (Eigenbewegung schon abgezogen)
             if math.hypot(vx, vy) > 0.02 * w:
-                if proj == "lob":
-                    tt = LOB_TIME + lat
-                else:
-                    tiles = dist / (w / TILES_ON_SCREEN)
+                tt = lat
+                for _ in range(3):                         # Flugzeit hängt vom Treffpunkt ab: Näherung wiederholen
+                    if proj == "lob":
+                        tt = LOB_TIME + lat
+                        break
+                    px_, py_ = dx + vx * tt, dy + vy * tt
+                    tiles = math.hypot(px_, py_) / (w / TILES_ON_SCREEN)
                     tt = lat + tiles / PROJ_TILES.get(proj, 9.0)
                 ox, oy = vx * tt * g["lead"], vy * tt * g["lead"]
                 cap = 0.16 * w

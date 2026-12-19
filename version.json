@@ -1,5 +1,5 @@
 {
-  "version": "1.14.1",
+  "version": "1.15.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Munition: der Bot liest den Munitionsbalken, schießt nicht mehr im Dauerfeuer, spart die letzte Munition auf und schießt beim Rückzug/Heilen nicht, damit das Leben nachladen kann."
+  "notes": "Zielen: Gegner werden in Weltkoordinaten verfolgt (Eigenbewegung gemessen), Kisten werden erkannt und erst nach echten Gegnern beschossen, Ziel-Sperre, genauerer Vorhalt. Ausweichen: nach einem Treffer Richtungswechsel, unregelmäßigeres Strafen."
 }
