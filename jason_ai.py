@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -3351,6 +3351,7 @@ class App(tk.Tk):
         button("SegOn.TButton", P["accent"], P["accent_hover"], "#ffffff", (12, 5))
 
         st.configure("TNotebook", background=P["bg"], borderwidth=0, tabmargins=(0, 0, 0, 0))
+        st.configure("Horizontal.TProgressbar", troughcolor=P["input"], background=P["accent"], borderwidth=0, thickness=10)
         st.configure("TNotebook.Tab", background=P["btn"], foreground=P["muted"], padding=(20, 9),
                      borderwidth=0, font=("Segoe UI", 10, "bold"),
                      lightcolor=P["btn"], bordercolor=P["btn"])
@@ -3738,30 +3739,39 @@ class App(tk.Tk):
 
     def _build_brain_tab(self):
         t = self._page("Gehirn")
-        c1 = self.card(t, "Lernen")
+        c1 = self.card(t, "Gehirn")
+        top = ttk.Frame(c1, style="Card.TFrame")
+        top.pack(fill="x")
+        top.columnconfigure(0, weight=1)
+        self.bv = {}
+        self.bv["level"] = tk.StringVar(value="–")
+        self.bv["next"] = tk.StringVar(value="")
+        ttk.Label(top, textvariable=self.bv["level"], style="Card.TLabel",
+                  font=("Segoe UI", 16, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(top, textvariable=self.bv["next"], style="CardMuted.TLabel").grid(row=0, column=1, sticky="e")
+        self.lvl_bar = ttk.Progressbar(c1, maximum=100, style="Horizontal.TProgressbar")
+        self.lvl_bar.pack(fill="x", pady=(6, 8))
         ttk.Checkbutton(c1, text="Die KI lernt aus jedem Match (empfohlen)", variable=self.learn,
                         style="Card.TCheckbutton", command=lambda: self._sync_bot()).pack(anchor="w")
         ttk.Label(c1, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Nach jedem Match wertet die KI aus: Sieg oder Niederlage, wie viel Schaden sie gemacht und "
-            "kassiert hat und wie oft sie besiegt wurde. Danach probiert sie pro Brawler kleine "
-            "Änderungen aus (z. B. früher zurückziehen, anderer Vorhalt) und behält, was besser "
-            "funktioniert. Je mehr Matches, desto besser wird sie. Das Gelernte steht in gehirn.json.")
-                  ).pack(anchor="w", pady=(6, 0))
-        c2 = self.card(t, "Gehirn")
-        self.bv = {}
+            "Nach jedem Match probiert die KI pro Brawler kleine Änderungen aus und behält, was besser "
+            "funktioniert. Gespeichert in gehirn.json.")).pack(anchor="w", pady=(4, 0))
+
+        c2 = self.card(t, "Aktueller Brawler")
         g = ttk.Frame(c2, style="Card.TFrame")
         g.pack(fill="x")
         g.columnconfigure(1, weight=1)
-        for i, (k, label) in enumerate((("level", "Erfahrung"), ("total", "Matches gelernt"),
-                                        ("brawler", "Aktueller Brawler"), ("trend", "Entwicklung"),
+        for i, (k, label) in enumerate((("brawler", "Bilanz"), ("trend", "Entwicklung"),
                                         ("genes", "Beste Einstellung"))):
-            ttk.Label(g, text=label, style="CardMuted.TLabel", width=18).grid(row=i, column=0, sticky="nw", pady=2)
+            ttk.Label(g, text=label, style="CardMuted.TLabel", width=16).grid(row=i, column=0, sticky="nw", pady=2)
             self.bv[k] = tk.StringVar(value="–")
-            ttk.Label(g, textvariable=self.bv[k], style="Card.TLabel", wraplength=360,
+            ttk.Label(g, textvariable=self.bv[k], style="Card.TLabel", wraplength=380,
                       justify="left").grid(row=i, column=1, sticky="w", pady=2)
+        self.bv["total"] = tk.StringVar(value="0")
+
         c3 = self.card(t, "Letzte Lektionen")
         self.bv["lessons"] = tk.StringVar(value="Noch nichts gelernt - spiel ein paar Matches.")
-        ttk.Label(c3, textvariable=self.bv["lessons"], style="Card.TLabel", wraplength=560,
+        ttk.Label(c3, textvariable=self.bv["lessons"], style="CardMuted.TLabel", wraplength=560,
                   justify="left").pack(anchor="w")
         ttk.Button(t, text="Gehirn zurücksetzen (alles Gelernte löschen)",
                    command=self.reset_brain).pack(fill="x", pady=(2, 0))
@@ -3775,8 +3785,18 @@ class App(tk.Tk):
         name = self.brawler_name or "Unbekannt"
         d = BRAIN.data
         e = d["brawlers"].get(name)
+        tot = d.get("total", 0)
         self.bv["level"].set(BRAIN.level())
-        self.bv["total"].set(str(d.get("total", 0)))
+        self.bv["total"].set(str(tot))
+        steps = (0, 10, 50, 150, 400)
+        nxt = next((x for x in steps[1:] if tot < x), None)
+        if nxt is None:
+            self.bv["next"].set(f"{tot} Matches · höchste Stufe")
+            self.lvl_bar.configure(value=100)
+        else:
+            lo = max(x for x in steps if x <= tot)
+            self.bv["next"].set(f"{tot} Matches · noch {nxt - tot} bis zur nächsten Stufe")
+            self.lvl_bar.configure(value=100 * (tot - lo) / (nxt - lo))
         if not e or not e.get("matches"):
             self.bv["brawler"].set(f"{name}: noch keine Matches")
             self.bv["trend"].set("–")
@@ -3786,12 +3806,13 @@ class App(tk.Tk):
             rate = int(100 * e["wins"] / max(1, e["wins"] + e["losses"]))
             self.bv["brawler"].set(f"{name}: {n} Matches, {e['wins']} Siege / {e['losses']} Niederlagen ({rate}%)")
             self.bv["trend"].set(f"{BRAIN.trend(name)} | {e['accepted']} von {e['tries']} Versuchen übernommen")
-            self.bv["genes"].set("\n".join(
-                f"{GENES[k][4]}: {e['best'][k]:+.2f}" if k in ("aggr", "retreat") else f"{GENES[k][4]}: {e['best'][k]:.2f}"
+            self.bv["genes"].set("   ·   ".join(
+                f"{GENES[k][4]} {e['best'][k]:+.2f}" if k in ("aggr", "retreat") else f"{GENES[k][4]} {e['best'][k]:.2f}"
                 for k in GENES))
-        ls = d.get("lessons", [])[-6:][::-1]
+        ls = d.get("lessons", [])[-4:][::-1]
         if ls:
-            self.bv["lessons"].set("\n".join(f"{x['t']}  {x['brawler']}: {x['text']}" for x in ls))
+            self.bv["lessons"].set("\n".join(
+                f"• {x['brawler']}: " + (x['text'] if len(x['text']) <= 95 else x['text'][:92] + "…") for x in ls))
 
     def _brain_tick(self):
         try:
@@ -3802,18 +3823,7 @@ class App(tk.Tk):
 
     def _build_settings_tab(self):
         t = self._page("Einstellungen")
-        c1 = self.card(t, "Steuerungsart")
-        ttk.Radiobutton(c1, text="Fenster-Steuerung (Tastatur und Maus) – schnell, empfohlen",
-                        value="win", variable=self.control, style="Card.TRadiobutton",
-                        command=self.on_control).pack(anchor="w")
-        ttk.Label(c1, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Laufen und Zielen gleichzeitig. BlueStacks muss sichtbar im Vordergrund sein, Maus und "
-            "Tastatur gehören dem Bot. Stoppen mit F8.")).pack(anchor="w", padx=(26, 0), pady=(0, 6))
-        ttk.Radiobutton(c1, text="ADB (wie bisher) – langsamer, aber im Hintergrund",
-                        value="adb", variable=self.control, style="Card.TRadiobutton",
-                        command=self.on_control).pack(anchor="w")
-
-        c2 = self.card(t, "Tastenbelegung (Fenster-Steuerung)")
+        c2 = self.card(t, "Tastenbelegung")
         g = ttk.Frame(c2, style="Card.TFrame")
         g.pack(fill="x")
         names = [("k_up", "Hoch"), ("k_left", "Links"), ("k_down", "Runter"), ("k_right", "Rechts"),
@@ -3825,8 +3835,7 @@ class App(tk.Tk):
             ttk.Entry(g, textvariable=self.keyvars[k], width=7).grid(row=r, column=c * 2 + 1, padx=(0, 18), pady=3)
             self.keyvars[k].trace_add("write", lambda *a: self.after_idle(self._sync_bot))
         ttk.Label(c2, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Muss zur BlueStacks-Steuerung passen. Gezielt wird mit der Maus. Angriff leer = linke Maustaste. "
-            "Erlaubt: Buchstabe, Zahl, space, shift, ctrl, alt, tab, F1–F12, Kombination mit +."
+            "Muss zur BlueStacks-Steuerung passen. Gezielt wird mit der Maus. Angriff leer = linke Maustaste."
             )).pack(anchor="w", pady=(6, 0))
 
         c4 = self.card(t, "Fehlersuche")
@@ -4293,7 +4302,8 @@ class App(tk.Tk):
         txt = f"{len(lst)} Brawler" + (" (aus dem Zwischenspeicher, Internet-Abruf: "
                                        + err[:80] + ")" if src == "cache" else "")
         if miss:
-            txt += "\nAus deiner Liste nicht gefunden (evtl. anderer Name): " + ", ".join(miss[:12])
+            txt += f"  ·  {len(miss)} aus deiner Liste nicht gefunden"
+            self.log("Nicht in der Brawler-Liste gefunden: " + ", ".join(miss[:20]))
         self.b_status.set(txt)
         self.pick_cb.configure(values=[b["name"] for b in lst])
         self._update_selection_view()

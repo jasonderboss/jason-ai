@@ -1,5 +1,5 @@
 {
-  "version": "1.17.0",
+  "version": "1.18.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Power-Würfel: der Bot erkennt die lila Würfel und sammelt sie ein, wenn kein Gegner in der Nähe ist (vor dem Kistenschießen). Unerreichbare Würfel werden nach einigen Sekunden aufgegeben."
+  "notes": "Aufgeräumte Oberfläche: Gehirn-Tab mit Stufen-Fortschritt und kürzeren Lektionen, Einstellungen ohne doppelte Steuerungswahl, ruhigerer Brawler-Tab."
 }
