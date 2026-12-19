@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.22.0"
+VERSION = "1.23.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -469,6 +469,67 @@ def _prior_rules(cls):
                             r[2] = r.get(2, 0.0) + 0.06
                     rules[key] = r
     return rules
+
+
+def _score_text(text, table):
+    t = str(text or "").lower()
+    best = 0.0
+    for keys, val in table:
+        if any(k in t for k in keys):
+            best = max(best, val)
+    return best
+
+
+def recommend_loadout(brawler, gears, cls="", mode=""):
+    """Wählt Gadget, Sternkraft und bis zu 2 Ausrüstungen, die für einen Bot am meisten bringen.
+    Ein Bot profitiert vor allem von Dingen, die ohne viel Fingerspitzengefühl wirken: Überleben, Tempo, Schaden."""
+    showdown = "showdown" in str(mode).lower()
+    ranged = cls in ("Sniper", "Marksman", "Artillery", "Thrower")
+    close = cls in ("Tank", "Assassin")
+    why = []
+    out = dict(gadget=None, star=None, gears=[], why=why)
+    gs = []
+    for g in brawler.get("gadgets", []) or []:
+        k = gadget_kind(g.get("desc", "") + " " + g.get("name", ""))
+        sc = {"heal": 3.0 + (0.8 if showdown else 0.0) + (0.6 if cls == "Support" else 0.0),
+              "shield": 2.6, "speed": 2.0 + (1.0 if close else 0.5 if ranged else 0.0), "damage": 1.6}.get(k, 1.0)
+        gs.append((sc, g, k))
+    if gs:
+        sc, g, k = max(gs, key=lambda x: x[0])
+        out["gadget"] = dict(name=g["name"], desc=g.get("desc", ""))
+        why.append(f"Gadget {g['name']}: " + {"heal": "heilt, das hält den Bot länger am Leben",
+                                             "shield": "schützt im Kampf", "speed": "Tempo zum Ansetzen oder Fliehen",
+                                             "damage": "mehr Schaden im Duell"}.get(k, "nützlich"))
+    star_tab = [(("heal", "regenerat", "health", "shield", "damage reduc", "lifesteal", "survive", "revive"), 3.0),
+                (("reload", "faster", "speed"), 2.3), (("damage", "more ", "increase", "extra"), 2.0)]
+    ss = []
+    for sp in brawler.get("star_powers", []) or []:
+        sc = _score_text(sp.get("desc", "") + " " + sp.get("name", ""), star_tab) or 1.0
+        if cls == "Tank" and any(k in (sp.get("desc", "") + sp.get("name", "")).lower() for k in ("health", "shield")):
+            sc += 0.6
+        if ranged and any(k in (sp.get("desc", "") + sp.get("name", "")).lower() for k in ("range", "reload")):
+            sc += 0.4
+        ss.append((sc, sp))
+    if ss:
+        sc, sp = max(ss, key=lambda x: x[0])
+        out["star"] = dict(name=sp["name"], desc=sp.get("desc", ""))
+        why.append(f"Sternkraft {sp['name']}: passt am besten zu Überleben und Schaden")
+    gear_tab = [(("health", "heal", "shield", "resist", "damage reduc"), 3.0), (("speed", "faster", "move"), 2.5),
+                (("damage",), 2.4), (("reload",), 2.2), (("gadget", "super"), 1.6), (("vision",), 1.0)]
+    gl = sorted(((_score_text(g.get("name", "") + " " + g.get("desc", ""), gear_tab) or 1.0, g) for g in gears or []),
+                key=lambda x: -x[0])
+    seen = set()
+    for sc, g in gl:
+        key = g["name"]
+        if key in seen:
+            continue
+        seen.add(key)
+        out["gears"].append(dict(name=g["name"], desc=g.get("desc", "")))
+        if len(out["gears"]) >= 2:
+            break
+    if out["gears"]:
+        why.append("Ausrüstung: " + ", ".join(g["name"] for g in out["gears"]))
+    return out
 
 
 def wissen_brawler_info(name):
@@ -4303,6 +4364,8 @@ class App(tk.Tk):
             side="left", expand=True, fill="x", padx=(0, 6))
         ttk.Button(row, text="Debug-Screenshot speichern", command=self.debug_screenshot).pack(
             side="left", expand=True, fill="x", padx=(6, 0))
+        ttk.Button(self.tab_status, text="Selbsttest: prüft alles, was der Bot braucht", style="Accent.TButton",
+                   command=self.run_selftest).pack(fill="x", pady=(8, 0))
         ttk.Button(self.tab_status, text="Statistik zurücksetzen (Siege / Niederlagen)",
                    command=self.reset_stats).pack(fill="x", pady=(8, 0))
 
@@ -4864,6 +4927,135 @@ class App(tk.Tk):
             self.bot.paused = not self.bot.paused
             self.log("Pausiert" if self.bot.paused else "Weiter")
 
+    def selftest_rows(self):
+        """Prüft alles, was der Bot braucht. Liefert Zeilen (Symbol, Titel, Hinweis); Symbol: ok / warn / fail."""
+        rows = []
+
+        def add(sym, title, hint=""):
+            rows.append((sym, title, hint))
+        try:
+            add("ok", f"Programm: Jason AI {VERSION}, Python {sys.version.split()[0]}, OpenCV {cv2.__version__}, "
+                      f"NumPy {np.__version__}")
+        except Exception as e:
+            add("fail", "Pakete", str(e))
+        add("ok" if sys.platform.startswith("win") else "warn",
+            "Betriebssystem: " + ("Windows" if sys.platform.startswith("win") else sys.platform),
+            "" if sys.platform.startswith("win") else "Die Fenster-Steuerung funktioniert nur unter Windows.")
+        # Tasten
+        bad = []
+        for k, v in self.keyvars.items():
+            val = v.get().strip()
+            if k == "k_attack" and not val:
+                continue
+            if not parse_combo(val):
+                bad.append(f"{k[2:]} ({val or 'leer'})")
+        add("fail" if bad else "ok", "Tastenbelegung " + ("fehlerhaft: " + ", ".join(bad) if bad else "gültig"),
+            "Einstellungen → Tastenbelegung prüfen." if bad else "")
+        # Steuerung
+        if self.control.get() == "win":
+            try:
+                if not ensure_mss():
+                    add("fail", "Bildaufnahme-Paket mss fehlt", "Mit INSTALLIEREN.bat oder: pip install mss")
+                else:
+                    b = self.get_bot()
+                    img, info = b.adb.window_test()
+                    if img is None:
+                        add("fail", "BlueStacks-Fenster: " + str(info), "BlueStacks öffnen, nicht minimieren.")
+                    else:
+                        h, w = img.shape[:2]
+                        bright = float(img.mean())
+                        add("ok", f"BlueStacks-Fenster gesehen: {w}×{h} px")
+                        if bright < 6:
+                            add("fail", "Das Bild ist schwarz",
+                                "BlueStacks verdeckt oder minimiert? Grafik-Modus (DirectX/OpenGL) wechseln.")
+                        ar = w / max(1, h)
+                        add("ok" if 1.6 <= ar <= 1.9 else "warn", f"Seitenverhältnis {ar:.2f}",
+                            "" if 1.6 <= ar <= 1.9 else "BlueStacks sollte im Querformat 16:9 laufen, sonst stimmen die Positionen nicht.")
+                        state, _ = b.get_state(img)
+                        add("ok", "Spielzustand erkannt: " + {"menu": "Menü/Lobby", "match": "im Match"}.get(state, "unbekannt"))
+            except Exception as e:
+                add("fail", "Fenster-Test fehlgeschlagen", f"{type(e).__name__}: {e}")
+        else:
+            exe = find_adb()
+            add("ok" if exe else "fail", "ADB gefunden" if exe else "ADB nicht gefunden",
+                "" if exe else "Im Reiter Steuerung „ADB wählen …“ drücken.")
+        # Dateien
+        try:
+            test = SETTINGS_FILE + ".tmp"
+            with open(test, "w", encoding="utf-8") as f:
+                f.write("x")
+            os.remove(test)
+            add("ok", "Einstellungen speicherbar")
+        except Exception as e:
+            add("fail", "Ordner nicht beschreibbar", str(e))
+        add("ok", f"Gehirn geladen: {BRAIN.data.get('total', 0)} Matches, "
+                  f"{len(BRAIN.data.get('brawlers', {}))} Brawler gelernt")
+        # Brawler
+        add("ok" if self.brawler_id else "warn",
+            f"Brawler: {self.brawler_name}" if self.brawler_id else "Kein Brawler gewählt",
+            "" if self.brawler_id else "Im Reiter Brawler einen auswählen.")
+        # Netz: Update-Server
+        try:
+            info = fetch_update_info(self.update_url.get().strip())
+            add("ok", f"Update-Server erreichbar (neueste Version {info.get('version', '?')})")
+        except Exception as e:
+            add("warn", "Update-Server nicht erreichbar", f"{type(e).__name__}: {str(e)[:80]}")
+        # Trophäen
+        if self.trophy_result.get():
+            if self.player_tag.strip() and self.api_key.strip():
+                data, err = fetch_trophies(self.player_tag, self.api_key, self.use_proxy)
+                add("ok" if not err else "fail", "Trophäen-Abruf funktioniert" if not err else "Trophäen-Abruf: " + err[:120],
+                    "" if not err else "Siegerkennung per Trophäen fällt sonst auf die Bilderkennung zurück.")
+            else:
+                add("warn", "Siegerkennung per Trophäen: Schlüssel oder Spielertag fehlt",
+                    "Brawler → Trophäen laden. Ohne beides zählt die Bilderkennung.")
+        return rows
+
+    def run_selftest(self):
+        P = self.P
+        win = tk.Toplevel(self)
+        win.title("Selbsttest")
+        win.configure(bg=P["bg"])
+        win.transient(self)
+        win.geometry("620x560")
+        outer = ttk.Frame(win, padding=14)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="Selbsttest", style="Title.TLabel").pack(anchor="w")
+        head = tk.StringVar(value="Prüfe alles ...")
+        ttk.Label(outer, textvariable=head, style="Muted.TLabel").pack(anchor="w", pady=(2, 8))
+        box = tk.Text(outer, wrap="word", relief="flat", borderwidth=0, padx=10, pady=8, highlightthickness=0,
+                      bg=P["input"], fg=P["fg"], font=("Segoe UI", 10), cursor="arrow")
+        box.pack(fill="both", expand=True)
+        box.tag_configure("ok", foreground=P["ok"], font=("Segoe UI", 10, "bold"))
+        box.tag_configure("warn", foreground=P["warn"], font=("Segoe UI", 10, "bold"))
+        box.tag_configure("fail", foreground=P["err"], font=("Segoe UI", 10, "bold"))
+        box.tag_configure("hint", foreground=P["muted"], lmargin1=22, lmargin2=22)
+        box.configure(state="disabled")
+
+        def show(rows):
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            for sym, title, hint in rows:
+                box.insert("end", {"ok": "✓ ", "warn": "! ", "fail": "✗ "}[sym], sym)
+                box.insert("end", title + "\n")
+                if hint:
+                    box.insert("end", hint + "\n", "hint")
+            box.configure(state="disabled")
+            bad = sum(1 for r in rows if r[0] == "fail")
+            warn = sum(1 for r in rows if r[0] == "warn")
+            head.set("Alles in Ordnung." if not bad and not warn else
+                     f"{bad} Problem(e), {warn} Hinweis(e). Details unten.")
+            self.log(f"Selbsttest: {len(rows) - bad - warn} ok, {warn} Hinweis(e), {bad} Problem(e)")
+
+        def work():
+            try:
+                rows = self.selftest_rows()
+            except Exception as e:
+                rows = [("fail", "Selbsttest abgestürzt", f"{type(e).__name__}: {e}")]
+            self.after(0, lambda: show(rows))
+        threading.Thread(target=work, daemon=True).start()
+        ttk.Button(outer, text="Schließen", command=win.destroy).pack(fill="x", pady=(8, 0))
+
     def check_connection(self):
         def work():
             b = self.get_bot()
@@ -5384,6 +5576,23 @@ class App(tk.Tk):
 
         g_var = tk.StringVar(value=(lo.get("gadget") or {}).get("name", ""))
         s_var = tk.StringVar(value=(lo.get("star") or {}).get("name", ""))
+        rec_msg = tk.StringVar(value="")
+        gear_vars = {}
+
+        def apply_rec():
+            rec = recommend_loadout(cur, self.gears, self.brawler_class, self.mode_var.get())
+            g_var.set((rec["gadget"] or {}).get("name", ""))
+            s_var.set((rec["star"] or {}).get("name", ""))
+            names = {g["name"] for g in rec["gears"]}
+            for n_, v_ in gear_vars.items():
+                v_.set(n_ in names)
+            rec_msg.set("Empfehlung der KI übernommen: " + " · ".join(rec["why"]) if rec["why"] else
+                        "Keine Daten für eine Empfehlung. Im Brawler-Tab „Neu laden“ drücken.")
+        rb = ttk.Frame(body, style="Card.TFrame", padding=12)
+        rb.pack(fill="x", pady=(0, 10))
+        ttk.Button(rb, text="KI-Empfehlung übernehmen", style="Accent.TButton", command=apply_rec).pack(fill="x")
+        ttk.Label(rb, textvariable=rec_msg, style="CardMuted.TLabel", wraplength=520, justify="left").pack(
+            anchor="w", pady=(6, 0))
         section("Gadget", cur.get("gadgets", []), g_var, "Kein Gadget einsetzen")
         section("Star Power", cur.get("star_powers", []), s_var, "Keine Auswahl")
 
@@ -5391,7 +5600,6 @@ class App(tk.Tk):
         gc = ttk.Frame(body, style="Card.TFrame", padding=12)
         gc.pack(fill="x", pady=(0, 10))
         ttk.Label(gc, text="Ausrüstung (Gear) – bis zu 2", style="H2.TLabel").pack(anchor="w", pady=(0, 6))
-        gear_vars = {}
         have = {g["name"] for g in lo.get("gears", [])}
         msg = tk.StringVar(value="")
         if not self.gears:

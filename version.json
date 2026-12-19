@@ -1,5 +1,5 @@
 {
-  "version": "1.22.0",
+  "version": "1.23.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Wissen: neuer Tab mit Spielregeln, Modi, Klassen und 86 Brawler-Steckbriefen. Vorwissen steuert die Taktik (Klasse, Leben, Gegnerleben) und wird durch eigene Erfahrung überstimmt. Mehr Brawler mit eigenen Kampfwerten."
+  "notes": "Neu: Selbsttest-Knopf (Status-Tab) prüft Fenster, Tasten, ADB, Dateien, Update-Server und Trophäen. Loadout-Dialog mit KI-Empfehlung für Gadget, Sternkraft und Ausrüstung."
 }
