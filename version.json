@@ -1,5 +1,5 @@
 {
-  "version": "1.7.0",
+  "version": "1.8.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neues Design: Hell- und Dunkelmodus, übersichtliche Karten statt Menüleiste, Status oben rechts, farbiges Protokoll."
+  "notes": "Brawler sortieren (Seltenheit, Trophäen, Name, Klasse), Seltenheits-Rahmen, Trophäen per Spielertag + API-Schlüssel."
 }

@@ -21,13 +21,14 @@ import sys
 import threading
 import time
 import urllib.request
+import urllib.error
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 
 import cv2
 import numpy as np
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -181,6 +182,71 @@ IMG_DIR = os.path.join(CACHE_DIR, "brawler")
 BRAWLER_CACHE = os.path.join(CACHE_DIR, "brawlers.json")
 
 
+RARITY_RANK = {"trophy road": 0, "starting": 0, "common": 0, "rare": 1, "super rare": 2,
+               "epic": 3, "mythic": 4, "legendary": 5, "ultra legendary": 6}
+RARITY_DE = {"trophy road": "Trophäenpfad", "starting": "Start", "common": "Start", "rare": "Selten",
+             "super rare": "Superselten", "epic": "Episch", "mythic": "Mythisch",
+             "legendary": "Legendär", "ultra legendary": "Ultra-Legendär"}
+SORTS = ["Name (A–Z)", "Klasse", "Seltenheit (niedrig → hoch)", "Seltenheit (hoch → niedrig)",
+         "Meiste Trophäen", "Wenigste Trophäen"]
+BS_API = "https://api.brawlstars.com/v1/players/%23{tag}"
+BS_PROXY = "https://bsproxy.royaleapi.dev/v1/players/%23{tag}"
+PROXY_IP = "45.79.218.79"
+# Deine Liste (zum Abgleich mit der Internet-Liste)
+USER_BRAWLERS = ("emz, mortis, kit, sirius, rico, glowy, trunk, bull, piper, bo, surge, colt, larry&lawrie, "
+    "colette, fang, bibi, gus, amber, mandy, chester, pierce, dynamike, doug, edgar, ziggy, crow, r-t, griff, "
+    "pearl, lumi, najia, grom, stu, ruffs, leon, shelly, gale, maisie, angelo, sprout, gray, hank, max, moe, "
+    "star nova, kaze, meg, tara, squeak, lily, brock, nita, frank, shade, juju, mina, carl, meeple, buster, "
+    "mico, cosmo, nori, charlie, finx, jessie, penny, jacky, bea, nani, spike, el primo, belle, ash, bonnie, "
+    "gigi, darryl, lou, wendy, sandy, cordelius, 8-bit, jae-yong, damian, tick, kenji, otis, berry, willow, "
+    "rosa, lola, poco, barley, buzz, gene, byron, eve, mr.p, ollie, melodie, chuck, janet, pam, draco, alli, "
+    "clancy, sam, bolt, rey, vince, donnerfrösche, ruby").split(", ")
+
+
+def norm_name(n):
+    return re.sub(r"[^a-z0-9äöüß]", "", str(n).lower())
+
+
+def clean_tag(t):
+    t = re.sub(r"[^0-9A-Za-z]", "", str(t)).upper().replace("O", "0")
+    return t
+
+
+def fetch_trophies(tag, key, use_proxy=True):
+    """Holt die Trophäen pro Brawler vom offiziellen Brawl-Stars-Server. Gibt ({id: Trophäen}, Fehler) zurück."""
+    tag = clean_tag(tag)
+    if len(tag) < 3:
+        return {}, "Der Spielertag ist ungültig (Beispiel: #2PP)."
+    if not key.strip():
+        return {}, "Der API-Schlüssel fehlt."
+    url = (BS_PROXY if use_proxy else BS_API).format(tag=tag)
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key.strip(),
+                                                   "Accept": "application/json",
+                                                   "User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return {}, ("Schlüssel abgelehnt (Fehler %d). Der Schlüssel muss für die IP-Adresse %s erstellt "
+                        "sein, wenn du den Proxy nutzt." % (e.code, PROXY_IP) if use_proxy else
+                        "Schlüssel abgelehnt (Fehler %d). Er gilt nur für die IP, mit der er erstellt wurde." % e.code)
+        if e.code == 404:
+            return {}, "Spielertag nicht gefunden. Prüfe den Tag in deinem Profil."
+        return {}, f"Server-Fehler {e.code}."
+    except Exception as e:
+        return {}, f"{type(e).__name__}: {e}"
+    out = {}
+    for b in data.get("brawlers", []):
+        try:
+            out[int(b["id"])] = int(b.get("trophies", 0))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not out:
+        return {}, "Keine Brawler in der Antwort."
+    return out, ""
+
+
 def parse_brawlers(data):
     """Liest die Brawlify-Antwort. Tolerant gegenüber kleinen Formatänderungen."""
     items = data.get("list") if isinstance(data, dict) else data
@@ -195,12 +261,20 @@ def parse_brawlers(data):
             continue
         cls = b.get("class")
         cname = cls.get("name", "") if isinstance(cls, dict) else (cls if isinstance(cls, str) else "")
+        rar = b.get("rarity")
+        rname = str(rar.get("name", "")) if isinstance(rar, dict) else (rar if isinstance(rar, str) else "")
+        rcolor = str(rar.get("color", "")) if isinstance(rar, dict) else ""
+        rrank = RARITY_RANK.get(rname.lower())
+        if rrank is None:
+            rid = rar.get("id") if isinstance(rar, dict) else None
+            rrank = int(rid) - 1 if isinstance(rid, int) else -1
         urls = [BRAWLER_IMG.format(id=bid)]
         for k in ("imageUrl3", "imageUrl2", "imageUrl"):
             u = b.get(k)
             if isinstance(u, str) and u.startswith("https://") and u not in urls:
                 urls.append(u)
-        out.append(dict(id=bid, name=name, cls=cname, urls=urls))
+        out.append(dict(id=bid, name=name, cls=cname, urls=urls, rarity=rname,
+                        rrank=rrank, rcolor=rcolor if re.fullmatch(r"#[0-9a-fA-F]{6}", rcolor) else ""))
     out.sort(key=lambda x: x["name"].lower())
     return out
 
@@ -262,7 +336,8 @@ SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settin
 DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         super=True, update_url=DEFAULT_UPDATE_URL, auto_update=True,
                         auto_start=True, adb_path="",
-                        brawler_id=0, brawler_name="", brawler_class="", theme="dark")
+                        brawler_id=0, brawler_name="", brawler_class="", theme="dark",
+                        b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={})
 
 
 def load_settings():
@@ -745,6 +820,11 @@ class App(tk.Tk):
         self.brawler_name = self.cfg.get("brawler_name", "")
         self.brawler_class = self.cfg.get("brawler_class", "")
         self.brawlers = []
+        self.sort_var = tk.StringVar(value=self.cfg.get("b_sort") if self.cfg.get("b_sort") in SORTS else SORTS[0])
+        self.player_tag = self.cfg.get("player_tag", "")
+        self.api_key = self.cfg.get("api_key", "")
+        self.use_proxy = bool(self.cfg.get("use_proxy", True))
+        self.trophies = {int(k): v for k, v in (self.cfg.get("trophies") or {}).items()}
         self.b_buttons = {}
         self.b_images = {}
         self.b_loading = False
@@ -879,8 +959,10 @@ class App(tk.Tk):
         try:
             btn.configure(bg=P["sel"] if selected else P["card"], fg=P["fg"],
                           activebackground=P["btn_hover"], activeforeground=P["fg"],
-                          highlightthickness=0, highlightbackground=P["card"],
-                          highlightcolor=P["accent"], bd=0, relief="flat")
+                          highlightthickness=2,
+                          highlightbackground=getattr(btn, "_rc", "") or P["card"],
+                          highlightcolor=getattr(btn, "_rc", "") or P["accent"],
+                          bd=0, relief="flat")
         except Exception:
             pass
 
@@ -1027,8 +1109,15 @@ class App(tk.Tk):
         self.b_search.trace_add("write", lambda *a: self.filter_brawlers())
         ttk.Entry(bar, textvariable=self.b_search).pack(side="left", fill="x", expand=True)
         ttk.Button(bar, text="Neu laden", command=self.reload_brawlers).pack(side="left", padx=(8, 0))
-        ttk.Label(t_b, text="Suche nach Name oder Klasse (z. B. Tank, Sniper)", style="Muted.TLabel").pack(
-            anchor="w", pady=(0, 6))
+        bar2 = ttk.Frame(t_b)
+        bar2.pack(fill="x", pady=(0, 8))
+        ttk.Label(bar2, text="Sortieren:", style="Muted.TLabel").pack(side="left", padx=(0, 8))
+        cb = ttk.Combobox(bar2, textvariable=self.sort_var, values=SORTS, state="readonly", width=28)
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.filter_brawlers())
+        ttk.Button(bar2, text="Trophäen laden …", command=self.trophy_dialog).pack(side="right")
+        ttk.Label(t_b, text="Suche nach Name, Klasse oder Seltenheit (z. B. Tank, Sniper, Legendär)",
+                  style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
 
         wrap = ttk.Frame(t_b, style="Card.TFrame", padding=8)
         wrap.pack(fill="both", expand=True)
@@ -1318,14 +1407,20 @@ class App(tk.Tk):
         self.b_buttons.clear()
         self.b_images.clear()
         for b in lst:
-            btn = tk.Button(self.b_grid, text=b["name"], compound="top", width=9, height=4,
+            btn = tk.Button(self.b_grid, text=self._btn_text(b), compound="top", width=9, height=4,
                             font=("Segoe UI", 8), wraplength=70, relief="flat", borderwidth=2,
                             cursor="hand2", command=lambda bb=b: self.select_brawler(bb))
+            btn._rc = b.get("rcolor", "")
             self._style_brawler_button(btn, b["id"] == self.brawler_id)
             self.b_buttons[b["id"]] = btn
         self.filter_brawlers()
-        self.b_status.set(f"{len(lst)} Brawler" + (" (aus dem Zwischenspeicher, Internet-Abruf: "
-                          + err[:80] + ")" if src == "cache" else ""))
+        have = {norm_name(b["name"]) for b in lst}
+        miss = [n for n in USER_BRAWLERS if norm_name(n) not in have]
+        txt = f"{len(lst)} Brawler" + (" (aus dem Zwischenspeicher, Internet-Abruf: "
+                                       + err[:80] + ")" if src == "cache" else "")
+        if miss:
+            txt += "\nAus deiner Liste nicht gefunden (evtl. anderer Name): " + ", ".join(miss[:12])
+        self.b_status.set(txt)
         self._update_selection_view()
         threading.Thread(target=self._load_images, args=(list(lst),), daemon=True).start()
 
@@ -1373,11 +1468,94 @@ class App(tk.Tk):
         for btn in self.b_buttons.values():
             btn.grid_forget()
         i = 0
-        for b in self.brawlers:
-            if q and q not in b["name"].lower() and q not in (b.get("cls") or "").lower():
+        for b in self._sorted_brawlers():
+            hay = " ".join([b["name"], b.get("cls") or "", b.get("rarity") or "",
+                            RARITY_DE.get((b.get("rarity") or "").lower(), "")]).lower()
+            if q and q not in hay:
                 continue
             self.b_buttons[b["id"]].grid(row=i // cols, column=i % cols, padx=2, pady=2, sticky="n")
             i += 1
+
+    def _btn_text(self, b):
+        t = self.trophies.get(b["id"])
+        return b["name"] + (f"\n{t} Tr." if t is not None else "")
+
+    def _sorted_brawlers(self):
+        mode = self.sort_var.get()
+        key_name = lambda b: b["name"].lower()
+        lst = list(self.brawlers)
+        if mode == SORTS[1]:
+            return sorted(lst, key=lambda b: ((b.get("cls") or "zzz").lower(), key_name(b)))
+        if mode in (SORTS[2], SORTS[3]):
+            sign = 1 if mode == SORTS[2] else -1
+            return sorted(lst, key=lambda b: (sign * b.get("rrank", -1), key_name(b)))
+        if mode in (SORTS[4], SORTS[5]):
+            sign = -1 if mode == SORTS[4] else 1
+            have = [b for b in lst if b["id"] in self.trophies]
+            rest = [b for b in lst if b["id"] not in self.trophies]
+            have.sort(key=lambda b: (sign * self.trophies[b["id"]], key_name(b)))
+            return have + sorted(rest, key=key_name)
+        return sorted(lst, key=key_name)
+
+    def trophy_dialog(self):
+        win = tk.Toplevel(self)
+        win.title("Trophäen laden")
+        win.configure(bg=self.P["bg"])
+        win.transient(self)
+        win.geometry("560x640")
+        win.minsize(560, 640)
+        f = ttk.Frame(win, padding=16, style="Card.TFrame")
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text="Trophäen pro Brawler", style="H2.TLabel").pack(anchor="w")
+        ttk.Label(f, justify="left", wraplength=510, style="CardMuted.TLabel", text=(
+            "Nur mit dem Spielertag geht es nicht: Supercell gibt die Zahlen nur mit einem kostenlosen "
+            "API-Schlüssel heraus. So bekommst du ihn (einmalig, ca. 3 Minuten):\n\n"
+            "1. Öffne developer.brawlstars.com und erstelle einen Account.\n"
+            "2. Klicke auf „My Account“ → „Create New Key“.\n"
+            "3. Name und Beschreibung: egal, z. B. „Jason AI“.\n"
+            f"4. Bei „Allowed IP Addresses“ trägst du {PROXY_IP} ein (das ist der RoyaleAPI-Proxy, "
+            "damit der Schlüssel auch mit wechselnder Heim-IP funktioniert).\n"
+            "5. Den langen Schlüssel kopierst du unten hinein.\n\n"
+            "Deinen Spielertag findest du im Spiel auf deinem Profil (mit #).")).pack(anchor="w", pady=(6, 12))
+        tag = tk.StringVar(value=self.player_tag)
+        key = tk.StringVar(value=self.api_key)
+        prox = tk.BooleanVar(value=self.use_proxy)
+        ttk.Label(f, text="Spielertag (z. B. #2PP)", style="Card.TLabel").pack(anchor="w")
+        ttk.Entry(f, textvariable=tag).pack(fill="x", pady=(2, 8))
+        ttk.Label(f, text="API-Schlüssel", style="Card.TLabel").pack(anchor="w")
+        ttk.Entry(f, textvariable=key, show="•").pack(fill="x", pady=(2, 8))
+        ttk.Checkbutton(f, text=f"Über RoyaleAPI-Proxy (empfohlen, Schlüssel für {PROXY_IP})",
+                        variable=prox, style="Card.TCheckbutton").pack(anchor="w")
+        msg = tk.StringVar(value="Der Schlüssel wird nur in settings.json auf deinem PC gespeichert.")
+        ttk.Label(f, textvariable=msg, style="CardMuted.TLabel", wraplength=510, justify="left").pack(
+            anchor="w", pady=(10, 8))
+
+        def go():
+            self.player_tag, self.api_key, self.use_proxy = tag.get().strip(), key.get().strip(), prox.get()
+            msg.set("Lade ...")
+
+            def work():
+                data, err = fetch_trophies(self.player_tag, self.api_key, self.use_proxy)
+                self.after(0, lambda: done(data, err))
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(data, err):
+            if err:
+                msg.set("✗ " + err)
+                self.log("✗ Trophäen: " + err)
+                return
+            self.trophies = data
+            for b in self.brawlers:
+                btn = self.b_buttons.get(b["id"])
+                if btn is not None:
+                    btn.configure(text=self._btn_text(b))
+            if self.sort_var.get() not in (SORTS[4], SORTS[5]):
+                self.sort_var.set(SORTS[4])
+            self.filter_brawlers()
+            self._update_selection_view()
+            self.log(f"✓ Trophäen für {len(data)} Brawler geladen")
+            win.destroy()
+        ttk.Button(f, text="Trophäen laden", style="Accent.TButton", command=go).pack(fill="x")
 
     def select_brawler(self, b):
         self.brawler_id = b["id"]
@@ -1399,8 +1577,13 @@ class App(tk.Tk):
             self._style_brawler_button(btn, bid == self.brawler_id)
         if self.brawler_name:
             self.sel_name.set(self.brawler_name)
-            self.sel_cls.set(f"Klasse: {self.brawler_class or 'unbekannt'}. Der Bot passt "
-                             "Abstand und Angriffslust daran an.")
+            cur = next((x for x in self.brawlers if x["id"] == self.brawler_id), {})
+            rar = RARITY_DE.get((cur.get("rarity") or "").lower(), cur.get("rarity") or "")
+            self.sel_cls.set(f"Klasse: {self.brawler_class or 'unbekannt'}"
+                             + (f" · Seltenheit: {rar}" if rar else "")
+                             + (f" · {self.trophies[self.brawler_id]} Trophäen"
+                                if self.brawler_id in self.trophies else "")
+                             + ". Der Bot passt Abstand und Angriffslust daran an.")
             self.ctl_name.set(self.brawler_name)
             self.ctl_cls.set(self.brawler_class or "Klasse unbekannt")
             imgs = self.b_images.get(self.brawler_id)
@@ -1551,7 +1734,9 @@ class App(tk.Tk):
                            auto_start=self.auto_start.get(),
                            adb_path=self.adb_custom, brawler_id=self.brawler_id,
                            brawler_name=self.brawler_name, brawler_class=self.brawler_class,
-                           theme=self.theme))
+                           theme=self.theme, b_sort=self.sort_var.get(),
+                           player_tag=self.player_tag, api_key=self.api_key,
+                           use_proxy=self.use_proxy, trophies=self.trophies))
         self.destroy()
         if restart:
             subprocess.Popen([sys.executable, os.path.abspath(__file__)])
