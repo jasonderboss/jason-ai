@@ -1,5 +1,5 @@
 {
-  "version": "1.13.2",
+  "version": "1.13.3",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Super = Shift+E (beide Tasten zusammen). Tastenkombinationen mit + möglich."
+  "notes": "Schneller: Zielvorhalt nutzt die gemessene Schleifenzeit statt fester ADB-Verzögerung, kürzere Eingabepausen, Anzeige Tempo (Bilder/s) im Status."
 }

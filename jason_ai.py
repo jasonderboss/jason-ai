@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.13.2"
+VERSION = "1.13.3"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1756,11 +1756,11 @@ class WinBackend:
             return
         sx, sy = self._screen(tx, ty)
         self.api.mouse_move(sx, sy)
-        time.sleep(0.02)
+        time.sleep(0.012)
         vk = parse_key(self.keys.get("k_attack", "space"))
         if vk:                                  # Angriffstaste (BlueStacks: Leertaste, Maus zielt)
             self.api.key(vk, True)
-            time.sleep(0.05)
+            time.sleep(0.03)
             self.api.key(vk, False)
         else:                                   # Feld leer = linke Maustaste
             self.api.mouse_button(True)
@@ -2206,6 +2206,7 @@ class Bot:
         self._prev_hp = None
         self._last_hp = {}
         self._bar_lost = None
+        self._dt = 0.0                  # gemessene Dauer eines Durchlaufs (geglättet)
         # Status für die Anzeige
         self.s = dict(connected=None, state="–", enemies=0, matches=0,
                       action="–", error="–", ready=None, started=None, my_hp=None, t_hp=None)
@@ -2654,15 +2655,17 @@ class Bot:
 
         # Zielpunkt mit Vorhalt (Gegnerbewegung + Geschossflugzeit + Verzögerung)
         proj = self.tweak.get("proj") or CLASS_PROJ.get(self.brawler_class, "mid")
+        # Verzögerung bis der Schuss wirkt: gemessene Schleifenzeit + Eingabe (Fenster) bzw. fest (ADB)
+        lat = max(0.08, min(0.35, self._dt + 0.05)) if self.direct and self._dt else LATENCY
         ax, ay = dx, dy
         if tgt["age"] >= 2:
             vx, vy = tgt["vel"][0] + my_vel[0], tgt["vel"][1] + my_vel[1]
             if math.hypot(vx, vy) > 0.02 * w:
                 if proj == "lob":
-                    tt = LOB_TIME + LATENCY
+                    tt = LOB_TIME + lat
                 else:
                     tiles = dist / (w / TILES_ON_SCREEN)
-                    tt = LATENCY + tiles / PROJ_TILES.get(proj, 9.0)
+                    tt = lat + tiles / PROJ_TILES.get(proj, 9.0)
                 ox, oy = vx * tt * g["lead"], vy * tt * g["lead"]
                 cap = 0.16 * w
                 n = math.hypot(ox, oy)
@@ -2719,7 +2722,11 @@ class Bot:
                 time.sleep(0.2)
                 continue
             try:
+                t0 = time.perf_counter()
                 self.step()
+                dt = time.perf_counter() - t0
+                self._dt = dt if not self._dt else 0.85 * self._dt + 0.15 * dt
+                self.s["fps"] = 1.0 / self._dt if self._dt > 0 else None
             except Exception as e:
                 self.s["error"] = str(e)
                 self.log(f"Fehler: {e}")
@@ -3174,7 +3181,7 @@ class App(tk.Tk):
                 lbl.grid(row=i, column=1, sticky="w", pady=2)
                 self.sv_lbl[key] = lbl
 
-        group("Allgemein", [("conn", "Verbindung"), ("ping", "Ping (ADB)"), ("bot", "Bot"),
+        group("Allgemein", [("conn", "Verbindung"), ("ping", "Ping (ADB)"), ("fps", "Tempo (Bilder/s)"), ("bot", "Bot"),
                             ("state", "Zustand"), ("ready", "Bereit")])
         group("Spiel", [("mode", "Modus"), ("brawler", "Brawler"), ("enemies", "Gegner sichtbar"),
                         ("matches", "Matches gespielt"), ("hp", "Leben (ich / Ziel)"), ("wins", "Siege"), ("losses", "Niederlagen"),
@@ -4176,6 +4183,8 @@ class App(tk.Tk):
         if running and st:
             t = int(time.time() - st)
             put("time", f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}")
+        fps = s.get("fps")
+        put("fps", f"{fps:.1f} pro Sekunde" if running and fps else "–")
         put("action", s.get("action", "–"))
         err = s.get("error", "–")
         put("error", err, P["err"] if err not in ("–", "") else P["muted"])
