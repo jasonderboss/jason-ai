@@ -1,5 +1,5 @@
 {
-  "version": "1.16.0",
+  "version": "1.17.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neue Oberfläche: Live-Anzeige (Status, Aktion, Leben, Munition, Tempo), Umschalter Fenster/ADB, kompakteres Layout, übersichtlichere Karten."
+  "notes": "Power-Würfel: der Bot erkennt die lila Würfel und sammelt sie ein, wenn kein Gegner in der Nähe ist (vor dem Kistenschießen). Unerreichbare Würfel werden nach einigen Sekunden aufgegeben."
 }

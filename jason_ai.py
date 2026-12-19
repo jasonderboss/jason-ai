@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1429,6 +1429,25 @@ def find_ammo(img, bar):
     return sum(1 for f in fr if f > 0.8), min(3.0, sum(fr) / 0.9)
 
 
+def find_cubes(img):
+    """Power-Würfel (leuchtend magenta-violette Edelsteine) im Showdown erkennen.
+    Gemessen an echten Bildern: H 142-150, S > 200, V > 245 (Boden: V ~150, Wände: H 168).
+    Gibt eine Liste (x, y, Fläche) in Bildpixeln zurück."""
+    h, w = img.shape[:2]
+    s = 4
+    sm = cv2.resize(img, (w // s, h // s), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(sm, cv2.COLOR_BGR2HSV)
+    m = cv2.inRange(hsv, (138, 170, 228), (154, 255, 255))
+    sh, sw = m.shape
+    m[int(sh * 0.52):, int(sw * 0.60):] = 0          # Buttons rechts unten
+    m[:int(sh * 0.20), :int(sw * 0.30)] = 0          # Anzeige oben links
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    m = cv2.dilate(m, np.ones((3, 3), np.uint8))
+    n, _lab, st, cen = cv2.connectedComponentsWithStats(m)
+    return [(float(cen[i][0] * s), float(cen[i][1] * s), int(st[i, 4]))
+            for i in range(1, n) if 10 <= st[i, 4] <= 400]
+
+
 def find_gas(img, me):
     """Showdown-Gift (helle, blassgrüne Wolken) erkennen. me = (x, y) der eigenen Figur im Bild.
     Gibt None zurück, wenn kein Gift sichtbar ist, sonst ein Dict:
@@ -2410,6 +2429,9 @@ class Bot:
         self._slide_side = 1
         self._spd_samples = []
         self._mode = (True, 0.0)
+        self._cube_goal = None
+        self._cube_skip = []
+        self._cubes_n = 0
         self._cam = (0.0, 0.0)          # zurückgelegter Weg der eigenen Figur in dieser Runde (Pixel)
         self._prev_me = None
         self._lock_id = None
@@ -2439,6 +2461,9 @@ class Bot:
         self._me_maxw = 0.0
         self._retreating = False
         self._gas = None
+        self._cube_goal = None            # (wx, wy, seit, beste_Distanz)
+        self._cube_skip = []              # unerreichbare Würfel: (wx, wy, bis)
+        self._cubes_n = 0
         self._ammo = 3.0
         self._ammo_seen = False
         self._ammo_zero = 0
@@ -2568,6 +2593,48 @@ class Bot:
     @property
     def direct(self):
         return bool(getattr(self.adb, "direct", False))
+
+    def _go_cube(self, img, now, w, mx, my, size, danger):
+        """Nächsten Power-Würfel ansteuern. True, wenn gelaufen wurde."""
+        try:
+            cubes = find_cubes(img)
+        except Exception:
+            return False
+        self._cubes_n = len(cubes)
+        self.s["cubes"] = len(cubes)
+        self._cube_skip = [c for c in self._cube_skip if c[2] > now]
+        cx0, cy0 = self._cam
+        best = None
+        for x, y, _a in cubes:
+            rx, ry = x - mx, y - my
+            d = math.hypot(rx, ry)
+            if d < 0.012 * w or d > 0.55 * w:
+                continue
+            wx, wy = rx + cx0, ry + cy0
+            if any(math.hypot(wx - sx, wy - sy) < 0.05 * w for sx, sy, _u in self._cube_skip):
+                continue
+            if best is None or d < best[0]:
+                best = (d, rx, ry, wx, wy)
+        if best is None:
+            self._cube_goal = None
+            return False
+        d, rx, ry, wx, wy = best
+        gl = self._cube_goal
+        if gl is None or math.hypot(wx - gl[0], wy - gl[1]) > 0.06 * w:
+            self._cube_goal = [wx, wy, now, d]
+        else:
+            if d < gl[3] - 0.01 * w:
+                gl[3] = d
+                gl[2] = now                       # kommt näher: Zeit zurücksetzen
+            elif now - gl[2] > 3.5:               # kommt nicht näher: Wand? aufgeben
+                self._cube_skip.append((wx, wy, now + 10.0))
+                self._cube_goal = None
+                return False
+        if danger:
+            return False
+        self.s["action"] = f"Sammle Power-Würfel ({len(cubes)} sichtbar)"
+        self.move(rx, ry, size, 300)
+        return True
 
     def move(self, dx, dy, size, ms=250):
         now = time.time()
@@ -2985,9 +3052,17 @@ class Bot:
             if my_hp < 0.6 and now - self._last_seen_enemy < 5:
                 self.s["action"] = "Gegner weg - erhole mich"
                 return
+            if self._go_cube(img, now, w, mx, my, size, False):
+                return
             self.move(w / 2 - mx + random.randint(-150, 150),
                       h / 2 - my + random.randint(-150, 150), size, 350)
             return
+        if all(t.get("static") for t in tracks):             # nur Kisten in Sicht: erst Würfel einsammeln
+            self.s["t_hp"] = None
+            if self._go_cube(img, now, w, mx, my, size, False):
+                return
+        else:
+            self._cube_goal = None
         self._last_seen_enemy = now
 
         want = self.range_frac * w * g["range"]
