@@ -1,5 +1,5 @@
 {
-  "version": "1.27.0",
+  "version": "1.28.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Mehr Wissen (Karten-Elemente, Kampf-Rechnung, Ausweichen, Super, Klassen-Konter, Teamspiel, Showdown-Verlauf, Hot Zone, Heist, Fehler) und Modus-Gedächtnis: Die KI lernt pro Spielmodus, welche Haltung am besten ist."
+  "notes": "Selbststeuerung: Die KI setzt sich eigene Lernziele aus ihren häufigsten Fehlern und probiert bei Stillstand oder Rückschritt mutiger aus. Anzeige im Gehirn-Tab."
 }

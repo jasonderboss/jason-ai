@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.27.0"
+VERSION = "1.28.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -380,6 +380,8 @@ WISSEN_MECHANIK.extend([
         "Ihr Taktik-Gedächtnis ist dreistufig: Erfahrung mit dem Brawler, Erfahrung im aktuellen Spielmodus und Erfahrung mit allen Brawlern. Wenig Erfahrung wird aus den allgemeineren Stufen aufgefüllt.",
         "Vorwissen (Klasse, Lebenslage, Gegnerleben) gibt der Taktik Startwerte. Eigene Erfahrung überstimmt das Vorwissen nach wenigen Matches.",
         "Je mehr Matches sie spielt, desto weniger probiert sie zufällig aus und desto stärker nutzt sie das, was funktioniert.",
+        "Sie setzt sich selbst ein Lernziel: das häufigste Problem der letzten 12 Matches. Sobald es nur noch halb so oft vorkommt, gilt es als erreicht und sie sucht sich das nächste. Bis dahin lenkt das Ziel ihre Versuche.",
+        "Sie steuert ihr Lernen selbst: Wird sie besser, hält sie fest, was funktioniert. Bei Stillstand oder Rückschritt probiert sie mutiger neue Einstellungen und Haltungen aus.",
         "Sie lernt nur, solange „KI lernt mit“ in den Einstellungen an ist. Das Gehirn liegt in der Datei gehirn.json neben der App.",
     ]),
 ])
@@ -2023,6 +2025,17 @@ MISTAKES = {
 }
 
 
+# Was die KI gegen einen häufigen Fehler zuerst probiert (Richtung der Änderung pro Einstellung)
+GOAL_HINT = dict(
+    mehrere=dict(retreat=1),
+    leichtsinn=dict(retreat=1, aggr=-1),
+    rueckzug=dict(retreat=1),
+    wenig_schaden=dict(lead=1),
+    nahkampf=dict(range=1),
+)
+GOAL_WINDOW = 12        # so viele letzte Matches zeigen, was gerade das häufigste Problem ist
+
+
 def tactic_state(dr, my_hp, t_hp, ammo, n_close):
     """Kampflage als kurzer Schlüssel (bewusst grob, damit schnell gelernt wird):
     Abstand (nah / weiter), eigenes Leben (3 Stufen), Gegnerleben (schwach / fit), Gegner dicht dran (nein / ja)."""
@@ -2703,6 +2716,10 @@ class Brain:
                              "mistakes": d.get("mistakes") if isinstance(d.get("mistakes"), dict) else {},
                              "plays": list(d.get("plays", []))[-40:],
                              "seeded": d.get("seeded") if isinstance(d.get("seeded"), dict) else {}}
+                if isinstance(d.get("goal"), dict) and d["goal"].get("kind"):
+                    self.data["goal"] = d["goal"]
+                if isinstance(d.get("goals_done"), int):
+                    self.data["goals_done"] = d["goals_done"]
         except Exception:
             pass
 
@@ -2776,9 +2793,13 @@ class Brain:
         gen = e["accepted"]
         decay = max(0.35, 1.0 / (1.0 + 0.12 * gen))
         hint = e.pop("hint", None) or {}
+        goal = self.data.get("goal")
+        if not hint and goal and GOAL_HINT.get(goal.get("kind")) and rnd.random() < 0.5:
+            hint = dict(GOAL_HINT[goal["kind"]])             # eigenes Lernziel lenkt die Versuche
+        explore = self.meta()["explore"]
         keys = list(hint) or rnd.sample(list(GENES), 2)
         for k in keys:
-            step = rnd.gauss(0, GENES[k][3] * decay * (2.0 if rnd.random() < 0.15 else 1.0))
+            step = rnd.gauss(0, GENES[k][3] * decay * explore * (2.0 if rnd.random() < 0.15 else 1.0))
             g[k] = g[k] + step + hint.get(k, 0) * GENES[k][3] * 0.7     # Hinweis aus den Fehlern: Richtung
         return clamp_genes(g)
 
@@ -2829,7 +2850,7 @@ class Brain:
     def tact_choose(self, name, state, allowed, rnd=random, mode=None):
         with self.mlock:
             tot = sum(self._tq(name, state).get(str(a), [0, 0.0])[0] for a in allowed)
-            eps = max(0.05, 0.25 / (1.0 + tot / 15.0))          # anfangs viel ausprobieren, später kaum noch
+            eps = min(0.6, max(0.05, 0.25 / (1.0 + tot / 15.0)) * self.meta()["explore"])   # anfangs viel ausprobieren, später kaum noch; bei Stillstand wieder mehr
             if len(allowed) > 1 and rnd.random() < eps:
                 return rnd.choice(allowed)
             best, bv = 0, self.tact_value(name, state, 0, mode)[0]
@@ -2981,10 +3002,92 @@ class Brain:
             out.append("Trefferquote dauerhaft niedrig - nächster Versuch: anderer Vorhalt")
         if not hint:
             e.pop("hint", None)
+        try:
+            out.extend(self._goal_step())
+        except Exception:
+            pass
         for t in out:
             self._lesson(name, t)
         self.active = None
         self.save()
+        return out
+
+    def meta(self):
+        """Wie läuft das Lernen gerade insgesamt? Bei Stillstand oder Rückschritt probiert die KI mutiger,
+        wenn es besser wird, hält sie fest, was funktioniert."""
+        h = self.data.get("history") or []
+        c = getattr(self, "_meta_c", None)
+        if c and c[0] == len(h):
+            return c[1]
+        sc = [float(x["s"]) for x in h if x.get("s") is not None]
+        if len(sc) < 20:
+            res = dict(explore=1.0, text="sammelt erste Erfahrung")
+        else:
+            a = sum(sc[-15:]) / 15.0
+            prev = sc[-30:-15] if len(sc) >= 30 else sc[:-15]
+            b = sum(prev) / len(prev)
+            if a > b + 0.03:
+                res = dict(explore=0.8, text="wird besser, hält fest")
+            elif a < b - 0.03:
+                res = dict(explore=1.5, text="Rückschritt, probiert mehr aus")
+            elif len(sc) >= 30:
+                res = dict(explore=1.3, text="Stillstand, probiert mutiger")
+            else:
+                res = dict(explore=1.0, text="gleichbleibend")
+        self._meta_c = (len(h), res)
+        return res
+
+    def goal_text(self):
+        g = self.data.get("goal")
+        if not g:
+            n = len(self.data.get("history") or [])
+            return "sucht sich eins aus, sobald genug Matches da sind" if n < GOAL_WINDOW else "kein häufiges Problem"
+        done = max(0, self.data.get("total", 0) - g["start"])
+        return f"{MISTAKES.get(g['kind'], g['kind'])} seltener machen (seit {done} Matches)"
+
+    def _goal_step(self):
+        """Setzt sich selbst ein Lernziel: das häufigste Problem der letzten Matches. Erreicht, wenn es nur noch
+        halb so oft oder fast nie vorkommt; nach 40 Matches ohne Erfolg wird gewechselt."""
+        out = []
+        h = self.data.get("history") or []
+        tot = self.data.get("total", 0)
+        g = self.data.get("goal")
+        if g:
+            n_since = min(len(h), max(0, tot - g["start"]))
+            if n_since >= 8:
+                rows = h[-n_since:]
+                rate = sum(1 for x in rows if g["kind"] in (x.get("mk") or [])) / len(rows)
+                if rate <= max(0.1, g["base"] * 0.5):
+                    out.append(f"Lernziel erreicht: „{MISTAKES.get(g['kind'], g['kind'])}“ kommt nur noch in {rate * 100:.0f} % der Matches vor (vorher {g['base'] * 100:.0f} %)")
+                    self.data["goals_done"] = self.data.get("goals_done", 0) + 1
+                    self.data["goal"] = g = None
+                elif n_since >= 40:
+                    cnt0 = {}
+                    for x in h[-GOAL_WINDOW:]:
+                        for kd in set(x.get("mk") or []):
+                            if kd != g["kind"]:
+                                cnt0[kd] = cnt0.get(kd, 0) + 1
+                    if cnt0 and max(cnt0.values()) >= 3:      # ein anderes Problem ist gerade dringender
+                        out.append(f"Lernziel „{MISTAKES.get(g['kind'], g['kind'])}“ noch nicht erreicht - wechsle zu einem anderen Problem")
+                        self.data["skip_goal"] = g["kind"]
+                        self.data["goal"] = g = None
+                    else:                                       # kein anderes Problem: weiter am selben, neue Messung
+                        rate0 = sum(1 for x in h[-GOAL_WINDOW:] if g["kind"] in (x.get("mk") or [])) / float(GOAL_WINDOW)
+                        g["start"], g["base"] = tot, round(max(rate0, 0.1), 3)
+        if not g and len(h) >= GOAL_WINDOW:
+            rows = h[-GOAL_WINDOW:]
+            cnt = {}
+            for x in rows:
+                for kd in set(x.get("mk") or []):
+                    cnt[kd] = cnt.get(kd, 0) + 1
+            sk = self.data.pop("skip_goal", None)
+            if sk and len(cnt) > 1:
+                cnt.pop(sk, None)
+            if cnt:
+                kd, c = max(cnt.items(), key=lambda kv: kv[1])
+                if c >= 3:
+                    self.data["goal"] = dict(kind=kd, start=tot, base=round(c / float(GOAL_WINDOW), 3))
+                    out.append(f"Neues Lernziel: „{MISTAKES.get(kd, kd)}“ seltener machen (kam in {c} der letzten {GOAL_WINDOW} Matches vor)")
         return out
 
     def level(self):
@@ -4862,7 +4965,8 @@ class App(tk.Tk):
         self.prog_verdict.set(f"{msg}  (erste {k} Matches → letzte {k})")
         ok = sum(e.get("accepted", 0) for e in BRAIN.data["brawlers"].values())
         tr = sum(e.get("tries", 0) for e in BRAIN.data["brawlers"].values())
-        self.prog_note.set(f"{n} Matches · {ok} von {tr} Versuchen übernommen · Linie = Schnitt der letzten 5")
+        self.prog_note.set(f"{n} Matches · {ok} von {tr} Versuchen übernommen · Lernmodus: {BRAIN.meta()['text']}\n"
+                           f"Eigenes Lernziel: {BRAIN.goal_text()}")
         self._draw_progress()
 
     def _draw_progress(self):
