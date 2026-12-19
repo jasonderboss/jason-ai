@@ -1,5 +1,5 @@
 {
-  "version": "1.21.0",
+  "version": "1.22.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neues Gehirn: lernt in jedem Kampf, welche Haltung in welcher Lage klappt (nachsetzen, Abstand, Rückzug), merkt sich alle Spielzüge, analysiert Todesursachen und zeigt Fehler und Taktik im Gehirn-Tab."
+  "notes": "Wissen: neuer Tab mit Spielregeln, Modi, Klassen und 86 Brawler-Steckbriefen. Vorwissen steuert die Taktik (Klasse, Leben, Gegnerleben) und wird durch eigene Erfahrung überstimmt. Mehr Brawler mit eigenen Kampfwerten."
 }

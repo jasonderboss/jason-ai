@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.21.0"
+VERSION = "1.22.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -209,6 +209,318 @@ def gadget_kind(text):
     if any(k in t for k in ("speed", "dash", "jump", "teleport", "boost", "faster", "leap")):
         return "speed"
     return "damage"
+
+
+# ======================================================================================
+#  WISSEN: alles, was die KI über Brawl Stars "weiß". Teile davon wirken direkt im Verhalten
+#  (Taktik-Vorwissen, Reichweiten- und Super-Regeln pro Brawler), der Rest ist Nachschlagewerk
+#  im Tab "Wissen". Zahlen sind Richtwerte aus Spielwissen, keine Messwerte; Balance-Updates
+#  können sie ändern.
+# ======================================================================================
+WISSEN_MECHANIK = [
+    ("Grundlagen", [
+        "Ein Match besteht aus Brawlern, die per Joystick laufen und mit dem Angriffs-Button schießen. Jeder Brawler hat Leben (HP), einen Angriff mit 3 Munitionsschüssen, eine Super, oft ein Gadget, Sternkräfte und Ausrüstung.",
+        "Büsche verstecken Brawler. Wer im Gebüsch steht, ist von weitem nicht zu sehen, verrät sich aber durch Angreifen oder Treffer.",
+        "Mauern und Felsen blockieren die meisten Geschosse. Wurfgeschosse (Artillerie, Werfer) fliegen darüber. Manche Super und Angriffe zerstören Mauern.",
+        "Wasser blockiert Laufen, aber nicht die meisten Geschosse. Wer am Wasser steht, kann nur von bestimmten Seiten angegriffen werden.",
+        "Bewegung ist die wichtigste Verteidigung: Wer ständig seitlich ausweicht (Strafen), wird von langsamen Geschossen kaum getroffen.",
+    ]),
+    ("Munition und Nachladen", [
+        "Der Angriff hat meist 3 Munitionsbalken. Jeder Schuss verbraucht einen, jeder Balken lädt einzeln nach. Wer leer ist, kann nicht kämpfen.",
+        "Faustregel: Die letzte Munition aufsparen, wenn kein Treffer sicher ist. Nachladen läuft immer weiter, auch beim Laufen.",
+        "Dauerfeuer ohne Treffer ist der häufigste Anfängerfehler: leer sein, wenn der Gegner kommt.",
+        "Automatisches Zielen trifft das nächste Ziel in Reichweite; manuelles Zielen (Joystick ziehen) ist genauer, besonders bei langsamen oder gebogenen Geschossen.",
+    ]),
+    ("Leben und Heilen", [
+        "Leben regeneriert nach ein paar Sekunden ohne Schaden und ohne eigenen Angriff (grob 3 Sekunden). Wer nach einem Gefecht kurz die Deckung sucht, kommt mit viel Leben zurück.",
+        "Zu früh nachzusetzen mit wenig Leben verliert Duelle. Gegner mit wenig Leben dagegen sofort unter Druck zu setzen gewinnt sie.",
+        "Heil-Brawler (Poco, Pam, Byron, Gus und andere) heilen Verbündete, im Solo-Showdown vor allem sich selbst.",
+    ]),
+    ("Super, Gadget, Hypercharge, Sternkraft, Ausrüstung", [
+        "Die Super lädt durch Treffer auf und ist meist die stärkste Fähigkeit. Sie sollte nicht verschwendet werden, sondern treffen, einen Kampf drehen oder die Flucht ermöglichen.",
+        "Ein Gadget hat nur wenige Ladungen pro Match. Es sollte im richtigen Moment eingesetzt werden (Heilung bei wenig Leben, Tempo zur Flucht, Schaden im Duell).",
+        "Hypercharge ist eine verstärkte Super: nach Aufladen der eigenen Leiste aktivierbar, gibt Tempo, Schaden und Schild. Am besten zu Beginn eines wichtigen Kampfes aktivieren.",
+        "Sternkräfte sind dauerhafte Verbesserungen. Ausrüstung (Gears) gibt kleine feste Boni, z. B. mehr Tempo, Schild, Schaden bei wenig Leben.",
+        "Typische Super-Arten: Schaden (auf Gegner in Reichweite), Dash (zum Heran- oder Wegkommen), Heilung, Verteidigung (Schild/Unverwundbarkeit), Kontrolle (Betäubung, Verlangsamung).",
+    ]),
+    ("Showdown (Solo und Duo)", [
+        "Ziel: als letzter überleben. Zehn Brawler (Solo) oder fünf Teams (Duo). Gift zieht von den Rändern zur Mitte zusammen und zwingt zur Bewegung.",
+        "Kisten (Power-Boxen) enthalten Power-Würfel. Jeder Würfel macht den Brawler stärker (mehr Leben und Schaden). Wer früh viele Würfel sammelt, gewinnt später die meisten Duelle.",
+        "Besiegte Brawler lassen ihre Würfel fallen. Ein Kampf lohnt sich, wenn danach Würfel winken, aber nicht mit wenig Leben.",
+        "Im Gift verliert man schnell Leben. Früh Richtung Mitte laufen, nicht in der Ecke warten. Nahe am Gift keine Kämpfe suchen.",
+        "Gebüsche sind perfekt für Hinterhalte: abwarten, bis der Gegner nah ist, dann angreifen. Ein Brawler im Gebüsch sieht den Gegner meist früher.",
+        "Im Duell: nicht alleine verfolgen, wenn dabei ein dritter Spieler zuschaut. Wer einen Kampf gewinnt, sollte sich zuerst heilen.",
+        "Am Ende (letzte 3-4 Brawler) wird der Raum klein. Abstand halten, die Gegner sich gegenseitig schwächen lassen, dann zuschlagen.",
+    ]),
+    ("Edelsteinjagd", [
+        "Zwei Teams à drei, 10 Edelsteine halten und 15 Sekunden verteidigen gewinnt. Edelsteine erscheinen in der Mitte.",
+        "Der Edelsteinträger ist das wichtigste Ziel: töten lässt alle Edelsteine fallen. Wer die meisten trägt, sollte hinten bleiben.",
+        "Teamplay vor Solo-Aktionen: Die Mitte kontrollieren, Gegner nicht durch die Mitte laufen lassen.",
+    ]),
+    ("Brawlball", [
+        "Zwei Tore gewinnen. Der Ball wird durch Schießen oder Anlaufen gespielt. Ein Brawler mit Ball ist langsamer und angreifbar.",
+        "Tore verteidigen ist wichtiger als Alleingänge. Starke Super öffnen Mauern oder drücken Gegner weg.",
+        "Nach einem Tor ist die kurze Zeit bis zum Anstoß ideal, um sich zu positionieren.",
+    ]),
+    ("Kopfgeld", [
+        "Zwei Teams à drei: Jeder Abschuss gibt dem eigenen Team einen Stern, aber der besiegte Brawler gibt dem Gegner eigene Sterne. Wer mehr Sterne hat, gewinnt.",
+        "Wer viele Sterne trägt, ist ein großes Ziel. Lieber lange auf Abstand überleben als riskante Duelle suchen.",
+        "Fernkämpfer und Scharfschützen sind in dem Modus besonders stark, da die Karte offen ist.",
+    ]),
+    ("Heist", [
+        "Ein Team verteidigt einen Safe, das andere greift an. Der Safe hat viel Leben, hält aber nur begrenzt aus.",
+        "Als Angreifer: Mauern öffnen, Schaden auf den Safe bündeln. Als Verteidiger: Angreifer früh abfangen.",
+    ]),
+    ("Ausschalten", [
+        "Zwei Runden, jeder Brawler hat ein Leben. Wer das gegnerische Team komplett besiegt, gewinnt die Runde.",
+        "Munition, Position und Super zählen mehr als reine Aggression. Wer sich opfert, fehlt dem Team.",
+    ]),
+    ("Taktische Grundregeln", [
+        "Nie in zwei Gegner gleichzeitig laufen. Wenn zwei dicht dran sind und das eigene Leben nicht hoch ist: zurückziehen und heilen.",
+        "Abstand zur eigenen Reichweite halten: Fernkämpfer wollen Abstand, Tanks wollen ran, Assassinen wollen aus dem Gebüsch heraus zuschlagen.",
+        "Nach einem Treffer die Richtung wechseln. Wer nach einem Schuss weiter geradeaus läuft, wird wieder getroffen.",
+        "Nie leer in einen Kampf. Munition und Super vor dem Kampf prüfen.",
+        "Das Gift, die Kisten und die Mitte immer im Kopf behalten: Position schlägt Reflexe.",
+        "Wenn der Gegner schwach ist (unter etwa 35 % Leben) und man selbst nicht, sofort nachsetzen. Wenn man selbst schwach ist, aufhören, auch wenn der Gegner fast tot ist.",
+    ]),
+]
+
+WISSEN_KLASSEN = {
+    "Damage Dealer": ("Allrounder mit hohem Schaden auf mittlere Distanz.",
+        "Stark im Duell auf mittlerer Distanz, flexibel.", "Wenig Leben, schwach gegen Tanks, die ran kommen.",
+        "Auf mittlerer Distanz bleiben, Munition klug einsetzen, Gebüsch nutzen.",
+        "Auf Abstand kämpfen oder mit Tank/Assassine direkt unter Druck setzen."),
+    "Tank": ("Viel Leben, kurze Reichweite, muss nah ran.",
+        "Gewinnt Nahkämpfe, hält viel aus, schützt das Team.", "Wird von Fernkämpfern kleingeschossen, wenn er nicht rankommt.",
+        "Mit Gebüsch/Mauern nah ran, Super zum Überbrücken nutzen, Nachsetzen belohnt.",
+        "Auf Abstand halten, Wurfgeschosse nutzen, nicht im Nahkampf kämpfen."),
+    "Assassin": ("Sehr schnell, hoher Schaden aus der Nähe, wenig Leben.",
+        "Gewinnt gegen Fernkämpfer, wenn sie rankommt. Jagt Schwache.", "Stirbt schnell, wenn sie entdeckt wird oder Zeit verliert.",
+        "Aus Gebüschen zuschlagen, schwache Ziele jagen, danach sofort zurück.",
+        "Nicht in der Ecke stehen, Abstand und Strafen, Verbündete nahe halten."),
+    "Sniper": ("Sehr große Reichweite, wenig Leben.",
+        "Bestraft jeden, der Abstand nicht schließen kann.", "Hilflos, wenn Gegner nah sind.",
+        "Abstand halten, hinter Mauern bleiben, Rückzug früh einplanen.",
+        "Schnell ran und im Nahkampf zwingen; Büsche zum Annähern nutzen."),
+    "Marksman": ("Große Reichweite, schnelle Geschosse, präzises Zielen.",
+        "Starke Einzelziel-Schaden auf Distanz.", "Verliert gegen schnellen Druck aus der Nähe.",
+        "Gute Positionen suchen, Ziele priorisieren, bei Nähe zurückweichen.",
+        "Deckung nutzen, schnell überbrücken."),
+    "Artillery": ("Wurfgeschosse über Mauern, Flächenschaden.",
+        "Schlägt Gegner hinter Mauern und in Büschen.", "Langsame Geschosse, leicht auszuweichen, schwach im Nahkampf.",
+        "Vorausschauend zielen (Gegnerbewegung), Büsche mit Fläche abdecken.",
+        "In Bewegung bleiben, nah ran gehen."),
+    "Thrower": ("Wurfgeschosse, oft mit Flächeneffekt.",
+        "Beherrscht Gebiete hinter Deckung.", "Kann ausgetrickst werden, wenn man nicht stehen bleibt.",
+        "Gebiete sperren, Gegner aus Büschen treiben.",
+        "Strafen und nah ran."),
+    "Controller": ("Schränkt Gegner ein: Verlangsamung, Betäubung, Bereichssperre.",
+        "Gewinnt Teamkämpfe, wenn der Gegner in die Falle läuft.", "Wenig Einzelschaden.",
+        "Engstellen sperren, Gegner in Reichweite halten.",
+        "Nicht in die Fallen laufen, Reichweite meiden."),
+    "Support": ("Hilft dem Team mit Heilung, Schild oder Boosts.",
+        "Hält Verbündete im Kampf, stark im Team.", "Alleine oft schwächer.",
+        "Nahe beim Team bleiben, Heilung und Super zum Retten einsetzen.",
+        "Zuerst die Heiler ausschalten."),
+}
+
+# Brawler-Steckbriefe: (Stil, Hinweis). Schlüssel = Name klein, ohne Sonderzeichen.
+WISSEN_BRAWLER = {
+    "shelly": ("Schrotflinte, stark auf kurze Distanz.", "Super bricht Mauern und schleudert zurück. Nah ran, nicht auf Abstand kämpfen."),
+    "colt": ("Schnelle Salven, große Reichweite.", "Dauerhaft auf die Gegnerbewegung vorhalten, die Super reißt Mauern ein."),
+    "bull": ("Tank mit Schrot auf kurzer Distanz.", "Super ist ein Sturmlauf, zum Nachsetzen und Wegreißen von Deckung nutzen."),
+    "elprimo": ("Nahkampf-Tank mit sehr viel Leben.", "Super springt auf Gegner. Nicht auf Distanz kämpfen, gegen Wurfgeschosse schwach."),
+    "poco": ("Heilwelle, stark im Team.", "Super heilt Verbündete (und sich selbst). Bei vollem Leben nicht verschwenden."),
+    "rosa": ("Nahkampf-Tank mit Schild.", "Super gibt Schadensreduktion. Am besten kurz vor dem Nahkampf aktivieren."),
+    "jessie": ("Dauerschaden mit Geschützturm.", "Turm sichert Gebiete, die Geschosse springen auf nahe Gegner über."),
+    "dynamike": ("Wirft Dynamit über Mauern.", "Gegner in Büschen und hinter Deckung bestrafen. Nah ran lassen ist gefährlich."),
+    "barley": ("Wirft Flaschen mit Flächenschaden.", "Zone sperren, Gegner im Gebüsch beschießen. In Bewegung bleiben."),
+    "brock": ("Raketen, hohe Reichweite.", "Explosionen zerstören Deckung. Abstand halten, früh zurückziehen."),
+    "nita": ("Bärenbegleiter für Nahkampfdruck.", "Bär hilft beim Zurückdrängen; auf mittlerer Distanz kämpfen."),
+    "bo": ("Pfeile, Minen und Adlerauge.", "Minen vor sich legen, Gegner in die Falle locken."),
+    "tick": ("Minenkopf, wirft Minen über Mauern.", "Gegner hinter Deckung treffen, Kopf als Sprengstoff-Super einsetzen."),
+    "8bit": ("Dauerfeuer, Turm verstärkt Schaden.", "Turm erhöht Schaden aller Verbündeter in der Nähe. Mittlere Distanz."),
+    "emz": ("Giftwolken, Flächenkontrolle.", "Nahe Gegner verlangsamen und zerstören, dann entkommen."),
+    "rico": ("Abprallende Geschosse.", "An Mauern anfeuern, Engstellen sperren."),
+    "penny": ("Kanone mit Flächenschaden, Geschütz.", "Über Mauern schießen, Gebiete kontrollieren."),
+    "darryl": ("Fass-Tank mit Rollangriff.", "Super rollt in Gegner. Gut im Nahkampf, Büsche zum Überraschen."),
+    "carl": ("Spitzhacke als Bumerang.", "Auf mittlerer Distanz treffen, Super zum Verfolgen nutzen."),
+    "piper": ("Scharfschützin, hohe Reichweite.", "Auf Abstand bleiben, Super lässt sie wegspringen. Nahkampf vermeiden."),
+    "pam": ("Heilgeschütz und Streuschrot.", "Heilturm zum Halten von Positionen, Super heilt das Team."),
+    "frank": ("Langsamer Hammer-Tank.", "Super betäubt in großer Fläche. Muss die Gegner treffen, nicht hinterherlaufen."),
+    "bibi": ("Baseballschläger, Rückstoß-Nahkampf.", "Nahkampf-Duelle, Rückstoß-Super zum Wegdrücken."),
+    "bea": ("Scharfschützin mit aufgeladenem Treffer.", "Erster Schuss nach einer Pause trifft stärker. Auf Abstand bleiben."),
+    "nani": ("Scharfschützin mit Peep.", "Präzise Schüsse, Super lenkt Peep zu den Gegnern."),
+    "edgar": ("Springender Nahkämpfer, heilt beim Angriff.", "Aus dem Gebüsch heraus springen, Schwache jagen."),
+    "mortis": ("Schneller Springer.", "Mit Dashes Distanz schließen und Schwache jagen. Wenig Leben, nicht im offenen Feld kämpfen."),
+    "tara": ("Karten mit Durchschlag.", "Alle Gegner in einer Linie treffen, Super zieht Gegner zusammen."),
+    "gene": ("Magische Geschosse, Hand zieht Gegner.", "Super zieht einzelne Gegner heran, gute Kontrolle."),
+    "max": ("Schnell, hohe Tempo-Super.", "Super beschleunigt das Team. Ausweichen mit viel Bewegung."),
+    "mrp": ("Koffer zurück, Gepäckträger.", "Mittlerer Abstand, Gepäckdiener sperren Gebiete."),
+    "sprout": ("Wirft Samen, wachsende Hecke.", "Hecke sperrt Wege. Mauern als Deckung bauen."),
+    "spike": ("Kaktus, Stacheln in alle Richtungen.", "Aus mittlerer Distanz Dauerschaden, Super verlangsamt Gegner."),
+    "crow": ("Gift, schnell, wenig Leben.", "Gift verhindert Heilung. Hit-and-run, nicht im Nahkampf stehen bleiben."),
+    "leon": ("Unsichtbarer Assassine.", "Super macht unsichtbar: Gegner anschleichen und schnell erledigen."),
+    "sandy": ("Sandsturm versteckt das Team.", "Super gibt Deckung in der Fläche; Gegner in den Sturm locken."),
+    "amber": ("Feuerstrahl, brennende Flächen.", "Feuerzone sperren Gegner, Super legt brennende Spur."),
+    "gale": ("Schneebälle mit Rückstoß.", "Gegner wegdrücken, Super bläst Gegner zurück."),
+    "colette": ("Prozentschaden, stark gegen Tanks.", "Super trifft mehrfach, besonders gegen Gegner mit viel Leben."),
+    "lou": ("Eisbälle, verlangsamt.", "Gegner verlangsamen, im Kampf Kälte-Fläche nutzen."),
+    "ruffs": ("Befehle, Luftlieferung.", "Boosts für Verbündete, Super bringt Verstärkung."),
+    "belle": ("Elektro-Scharfschützin.", "Abstand halten, Gegner markieren, Treffer springen weiter."),
+    "squeak": ("Klebrige Bomben, Flächenkontrolle.", "Gegner in Gebiete treiben, Wurfgeschosse über Mauern."),
+    "buzz": ("Schneller Sprinter mit Betäubung.", "Super stürmt auf Gegner. Nah ran, nicht zu lange kämpfen."),
+    "griff": ("Münzen, Streuschuss.", "Auf mittlerer Distanz Streuschaden, Super trifft mehrfach."),
+    "ash": ("Wut-Tank, schneller bei wenig Leben.", "Je weniger Leben, desto stärker, aber riskant. Super ruft Ratten."),
+    "meg": ("Wird zum Roboter.", "Super gibt starken Nahkampf-Roboter. Vorher defensiv bleiben."),
+    "lola": ("Doppelgänger-Super.", "Super erzeugt Doppelgänger, nutzt Ablenkung."),
+    "fang": ("Fußkicks, schneller Nahkämpfer.", "Super springt vor und kickt Gegner. Nah ran."),
+    "eve": ("Schwebt, Schlüpflinge.", "Schlüpflinge als Druck, Eve überfliegt Wasser."),
+    "janet": ("Fliegt, große Reichweite.", "Super fliegt über die Karte. Vorsicht, wenn sie landet."),
+    "bonnie": ("Wechselt zwischen Kanone und Nahkampf.", "Auf Distanz schießen, bei Nähe zur Kanone wechseln."),
+    "otis": ("Tintenstrahl, Schweigen.", "Super blockiert Super der Gegner."),
+    "sam": ("Fäuste, Nahkampf.", "Bumerang-Fäuste, nah ran und kämpfen."),
+    "gus": ("Geist mit Schild.", "Super heilt oder schützt Verbündete."),
+    "buster": ("Schild, Videokamera.", "Schild blockiert Geschosse von vorn. Gegner in Reichweite halten."),
+    "chester": ("Zufällige Super, Snack.", "Super hat wechselnde Effekte. Vielseitig, Lage prüfen."),
+    "gray": ("Bastler mit Portal.", "Super zieht Gegner und Verbündete an. Portale für Positionswechsel."),
+    "mandy": ("Scharfschützin, Bonbon-Geschosse.", "Große Reichweite, gutes Vorhalten."),
+    "rt": ("Roboter, wechselt zwischen Einzelzielen und Streuschuss.", "Super vervielfacht Schüsse. Nah ran, wenn aufgeladen."),
+    "willow": ("Gedankenkontrolle.", "Super übernimmt Gegner, nützlich gegen Tanks."),
+    "maisie": ("Kanone mit Rückstoß.", "Mittlere Distanz, Kontrolle."),
+    "hank": ("Aufgeladene Wasserstrahlen.", "Aufladen vor dem Treffer, Super ist ein großer Schlag."),
+    "cordelius": ("Schattenwelt-Duell.", "Super zieht Gegner in ein Duell. Nur mit viel Leben."),
+    "doug": ("Hotdog-Heilung.", "Heilt sich und Verbündete, solides Leben."),
+    "pearl": ("Hitze-Geschosse.", "Hitze aufbauen, Super im Moment der Überhitzung."),
+    "chuck": ("Zugfahrer, Schienen.", "Schienen für Bewegung, Super bringt Zug."),
+    "charlie": ("Spinnennetz, Falle.", "Gegner einfangen, dann Schaden."),
+    "mico": ("Affe, springt.", "Springt auf Gegner. Nah ran, Schaden aus dem Sprung."),
+    "melodie": ("Noten, Tempo.", "Kontrolle über Fläche, bewegt sich schnell."),
+    "lily": ("Schnelle Assassine, Schatten.", "Super klont, Schnell und flink."),
+    "clancy": ("Wachsender Revolverheld.", "Wird nach und nach stärker; Fern- und Nahkampf."),
+    "moe": ("Gräbt, schnelle Verfolger.", "Gräbt sich vor, Verfolger greifen an."),
+    "kenji": ("Schwertkämpfer, Dash.", "Aus der Distanz zuschlagen, Super gibt Tempo."),
+    "shade": ("Schatten-Assassine.", "Schwache Gegner jagen, Super zum Verschwinden."),
+    "juju": ("Wurf-Zauber.", "Zauber über Mauern, Kontrolle."),
+    "meeple": ("Spielfigur.", "Spieltaktik mit Zügen."),
+    "ollie": ("Spielzeugkämpfer.", "Wendig, mittlerer Abstand."),
+    "lumi": ("Licht-Strahl.", "Fernkampf, Dauerlicht."),
+    "finx": ("Wendig, Schaden.", "Kontrolle auf mittlerer Distanz."),
+    "draco": ("Drache, starker Tank.", "Viel Leben, nah ran."),
+    "angelo": ("Bogenschütze, Gift.", "Aufgeladene Pfeile, Abstand halten."),
+    "surge": ("Wächst durch Aufstufung.", "Wird mit der Super stärker. Früh Super auslösen."),
+    "stu": ("Schneller Dash-Stuntman.", "Dash zum Ausweichen und Angriff, Super springt."),
+    "kit": ("Katze, Kisten-Verstecker.", "Super springt auf Verbündete, Schaden aus der Nähe."),
+    "mina": ("Kampfsport-Stil.", "Flexibel, mittlere Distanz."),
+}
+
+# Zusätzliche Feinabstimmung (geschätzt) für Brawler, die noch keinen Eintrag in TWEAKS haben.
+TWEAKS_PLUS = {
+    "penny": dict(rng=1.05, aggr=-0.05, proj="lob"), "8bit": dict(rng=1.05, aggr=-0.05),
+    "emz": dict(rng=0.90, aggr=0.0), "bibi": dict(rng=0.70, aggr=0.15), "ash": dict(rng=0.70, aggr=0.20),
+    "buzz": dict(rng=0.65, aggr=0.20, sup="dash", spd="fast"), "griff": dict(rng=0.95),
+    "lou": dict(rng=0.90), "ruffs": dict(rng=1.00), "otis": dict(rng=1.00), "sam": dict(rng=0.70, aggr=0.15),
+    "meg": dict(rng=0.85), "chester": dict(rng=0.85), "gus": dict(rng=1.00, sup="heal"),
+    "cordelius": dict(rng=0.75, aggr=0.10), "doug": dict(rng=0.80, sup="heal"),
+    "grom": dict(rng=1.10, aggr=-0.10, proj="lob"), "kit": dict(rng=0.80, sup="dash"),
+    "lily": dict(rng=0.65, aggr=0.15, sup="dash", spd="fast"), "willow": dict(rng=1.10, aggr=-0.10, proj="lob"),
+    "sandy": dict(rng=0.90, sup="defense"), "tara": dict(rng=0.95), "larrylawrie": dict(rng=0.90),
+    "charlie": dict(rng=1.00), "mico": dict(rng=0.65, aggr=0.20, sup="dash", spd="fast"),
+    "berry": dict(rng=0.90), "clancy": dict(rng=1.00), "bonnie": dict(rng=1.00), "hank": dict(rng=0.80),
+    "mina": dict(rng=0.85), "buster": dict(rng=0.80, sup="defense"), "moe": dict(rng=0.80),
+    "kenji": dict(rng=0.65, aggr=0.20, sup="dash", spd="fast"), "draco": dict(rng=0.70, aggr=0.15),
+    "lola": dict(rng=1.00), "gray": dict(rng=1.00), "shade": dict(rng=0.65, aggr=0.15, spd="fast"),
+    "janet": dict(rng=1.10, aggr=-0.05, proj="fast"), "melodie": dict(rng=0.75), "chuck": dict(rng=1.05),
+    "najia": dict(rng=1.00), "juju": dict(rng=1.05, proj="lob"), "finx": dict(rng=0.95), "eve": dict(rng=1.00),
+    "nani": dict(rng=1.10, aggr=-0.10, proj="fast"), "bea": dict(rng=1.15, aggr=-0.10, proj="fast"),
+    "rt": dict(rng=0.90), "mrp": dict(rng=1.00),
+}
+for _k, _v in TWEAKS_PLUS.items():
+    TWEAKS.setdefault(_k, _v)
+
+# Vorwissen für die Taktik (Haltungen: 1 nachsetzen, 2 Abstand halten, 3 Rückzug).
+# Schlüssel einer Kampflage: Abstand (0 nah / 1 weiter), eigenes Leben (0 niedrig, 1 mittel, 2 hoch),
+# Gegnerleben (0 schwach / 1 fit), Gegner dicht dran (0 / 1). Werte = erwarteter Gewinn gegenüber "normal".
+def _prior_rules(cls):
+    rules = {}
+    for d in (0, 1):
+        for h in (0, 1, 2):
+            for t in (0, 1):
+                for n in (0, 1):
+                    key = f"{d}{h}{t}{n}"
+                    r = {}
+                    if h == 0 and n == 1:
+                        r[3] = 0.20                         # wenig Leben, Gegner nah: zurückziehen und heilen
+                        r[2] = 0.05
+                    if t == 0 and h >= 1:
+                        r[1] = 0.18                         # Gegner schwach, ich fit genug: Druck machen
+                    if h == 1 and n == 1 and t == 1 and d == 0:
+                        r[3] = 0.05                         # Duell gegen fitten Gegner mit mittlerem Leben: eher vorsichtig
+                    if cls in ("Tank", "Assassin"):
+                        if h >= 1:
+                            r[1] = r.get(1, 0.0) + 0.10     # Nahkämpfer wollen ran
+                            r[2] = r.get(2, 0.0) - 0.10
+                    elif cls in ("Sniper", "Marksman", "Artillery", "Thrower"):
+                        if h >= 1 and d == 0:
+                            r[2] = r.get(2, 0.0) + 0.12     # Fernkämpfer wollen Abstand
+                            r[1] = r.get(1, 0.0) - 0.08
+                    elif cls in ("Controller", "Support"):
+                        if d == 0 and h >= 1:
+                            r[2] = r.get(2, 0.0) + 0.06
+                    rules[key] = r
+    return rules
+
+
+def wissen_brawler_info(name):
+    return WISSEN_BRAWLER.get(re.sub(r"[^a-z0-9]", "", str(name or "").lower()))
+
+
+def wissen_lines(query=""):
+    """Gesamtes Wissen als Liste (Art, Text) für die Anzeige: 'h' Überschrift, 's' Unterüberschrift, 't' Text."""
+    q = (query or "").strip().lower()
+    out = []
+
+    def add_section(title, items):
+        if q:
+            items = [x for x in items if q in x[1].lower() or q in title.lower()]
+        if items:
+            out.append(("h", title))
+            out.extend(items)
+
+    for title, facts in WISSEN_MECHANIK:
+        add_section("Spielwissen · " + title, [("t", "• " + f) for f in facts])
+    cl = []
+    for name, (role, st, wk, pl, ag) in WISSEN_KLASSEN.items():
+        cl.append(("s", name))
+        cl.append(("t", f"Rolle: {role}\nStärken: {st}\nSchwächen: {wk}\nSo spielen: {pl}\nGegen sie: {ag}"))
+    if q:
+        cl = [x for i, x in enumerate(cl) if q in x[1].lower() or (i % 2 == 1 and q in cl[i - 1][1].lower())
+              or (i % 2 == 0 and q in cl[i + 1][1].lower())]
+    if cl:
+        out.append(("h", "Brawler-Klassen"))
+        out.extend(cl)
+    bl = []
+    for k, (stil, tipp) in sorted(WISSEN_BRAWLER.items()):
+        if q and q not in (k + " " + stil + " " + tipp).lower():
+            continue
+        tw = TWEAKS.get(k, {})
+        extra = []
+        if tw.get("proj"):
+            extra.append({"fast": "schnelle Geschosse", "lob": "Wurfgeschosse", "slow": "langsame Geschosse",
+                          "mid": "mittlere Geschosse"}.get(tw["proj"], ""))
+        if tw.get("sup"):
+            extra.append({"enemy": "Super auf Gegner", "heal": "Super heilt", "dash": "Super zum Ansetzen",
+                          "defense": "Super zur Verteidigung"}.get(tw["sup"], ""))
+        if tw.get("spd"):
+            extra.append({"fast": "schnell", "slow": "langsam", "normal": ""}.get(tw["spd"], ""))
+        bl.append(("s", k.upper() if len(k) <= 3 else k.capitalize()))
+        bl.append(("t", f"{stil} {tipp}" + (f"\nVerhalten der KI: Kampfdistanz ×{tw.get('rng', 1.0):.2f}"
+                                           + (", " + ", ".join(e for e in extra if e) if any(extra) else "") if tw else "")))
+    if bl:
+        out.append(("h", "Brawler-Steckbriefe (Auswahl)"))
+        out.extend(bl)
+    return out
+
 
 
 THEMES = {
@@ -2095,7 +2407,8 @@ class Brain:
                              "total": int(d.get("total", 0)), "history": list(d.get("history", []))[-400:],
                              "tact": d.get("tact") if isinstance(d.get("tact"), dict) else {},
                              "mistakes": d.get("mistakes") if isinstance(d.get("mistakes"), dict) else {},
-                             "plays": list(d.get("plays", []))[-40:]}
+                             "plays": list(d.get("plays", []))[-40:],
+                             "seeded": d.get("seeded") if isinstance(d.get("seeded"), dict) else {}}
         except Exception:
             pass
 
@@ -2110,7 +2423,8 @@ class Brain:
             pass
 
     def reset(self):
-        self.data = {"brawlers": {}, "lessons": [], "total": 0, "history": [], "tact": {}, "mistakes": {}, "plays": []}
+        self.data = {"brawlers": {}, "lessons": [], "total": 0, "history": [], "tact": {}, "mistakes": {}, "plays": [],
+                     "seeded": {}}
         self.active = None
         self.save()
 
@@ -2177,6 +2491,32 @@ class Brain:
     # ---- Taktik: lernt in jeder Kampfsituation, welche Haltung am besten funktioniert ----
     def _tq(self, name, state):
         return self.data.setdefault("tact", {}).setdefault(name, {}).setdefault(state, {})
+
+    def seed_prior(self, name, cls):
+        """Gibt der Taktik das Vorwissen (Klasse, Lebenslage, Gegnerleben) als Startwerte mit.
+        Eigene Erfahrung überstimmt das Vorwissen nach wenigen Matches."""
+        with self.mlock:
+            sd = self.data.setdefault("seeded", {})
+            if "*" not in sd:
+                sd["*"] = 1
+                for st_, acts in _prior_rules("").items():
+                    tb = self._tq("*", st_)
+                    for a_, mu in acts.items():
+                        tb[str(a_)] = [3, 3.0 * mu]
+                    if acts:
+                        tb.setdefault("0", [3, 0.0])
+            if name in sd:
+                return
+            sd[name] = 1
+            if self.data.get("tact", {}).get(name):
+                return                                    # hat schon eigene Erfahrung
+            for st_, acts in _prior_rules(cls or "").items():
+                tb = self._tq(name, st_)
+                for a_, mu in acts.items():
+                    if abs(mu) >= 0.03:
+                        tb[str(a_)] = [4, 4.0 * mu]
+                if acts:
+                    tb.setdefault("0", [4, 0.0])
 
     def tact_value(self, name, state, a):
         """Geschätzter Wert einer Haltung (bei wenig Daten Richtung Durchschnitt über alle Brawler gezogen)."""
@@ -2607,6 +2947,7 @@ class Bot:
         if self.learn:
             try:
                 name = self.brawler_name or "Unbekannt"
+                self.brain.seed_prior(name, self.brawler_class)
                 self.genes, kind = self.brain.begin(name)
                 if kind == "cand":
                     self.log("🧠 Neues Match - ich probiere etwas aus: " + self.brain.describe_change(name, self.genes))
@@ -3457,7 +3798,7 @@ class App(tk.Tk):
             self.iconbitmap(os.path.join(os.path.dirname(os.path.abspath(__file__)), "jason_ai.ico"))
         except Exception:
             pass
-        self.geometry("690x990")
+        self.geometry("720x990")
         self.minsize(640, 760)
         self.cfg = load_settings()
         self.theme = self.cfg.get("theme") if self.cfg.get("theme") in THEMES else "dark"
@@ -3572,7 +3913,7 @@ class App(tk.Tk):
 
         st.configure("TNotebook", background=P["bg"], borderwidth=0, tabmargins=(0, 0, 0, 0))
         st.configure("Horizontal.TProgressbar", troughcolor=P["input"], background=P["accent"], borderwidth=0, thickness=10)
-        st.configure("TNotebook.Tab", background=P["btn"], foreground=P["muted"], padding=(20, 9),
+        st.configure("TNotebook.Tab", background=P["btn"], foreground=P["muted"], padding=(9, 9),
                      borderwidth=0, font=("Segoe UI", 10, "bold"),
                      lightcolor=P["btn"], bordercolor=P["btn"])
         st.map("TNotebook.Tab",
@@ -3624,6 +3965,13 @@ class App(tk.Tk):
             self.logbox.tag_configure("ok", foreground=P["ok"])
             self.logbox.tag_configure("err", foreground=P["err"])
             self.logbox.tag_configure("info", foreground=P["fg"])
+        if hasattr(self, "wtext"):
+            self.wtext.configure(bg=P["input"], fg=P["fg"], selectbackground=P["accent"], selectforeground="#ffffff")
+            self.wtext.tag_configure("h", foreground=P["accent_hover"], font=("Segoe UI", 12, "bold"),
+                                     spacing1=14, spacing3=4)
+            self.wtext.tag_configure("s", foreground=P["fg"], font=("Segoe UI", 10, "bold"), spacing1=8)
+            self.wtext.tag_configure("t", foreground=P["muted"], font=("Segoe UI", 9), spacing1=2, spacing3=2,
+                                     lmargin1=6, lmargin2=18)
         for w in getattr(self, "_card_plain", []):
             w.configure(bg=P["card"])
         for w in getattr(self, "_box_plain", []):
@@ -3716,6 +4064,7 @@ class App(tk.Tk):
         self._build_status_tab()
         self._build_brain_tab()
         self._build_settings_tab()
+        self._build_wissen_tab()
         self._build_update_tab()
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         self.apply_theme()
@@ -4013,6 +4362,55 @@ class App(tk.Tk):
                       justify="left").pack(anchor="w")
         ttk.Button(t, text="Gehirn zurücksetzen (alles Gelernte löschen)",
                    command=self.reset_brain).pack(fill="x", pady=(2, 0))
+
+    def _build_wissen_tab(self):
+        t = self._page("Wissen")
+        c = self.card(t, pady=(0, 8))
+        self.wissen_head = tk.StringVar(value="")
+        ttk.Label(c, textvariable=self.wissen_head, style="Card.TLabel", font=("Segoe UI", 10, "bold"),
+                  wraplength=560, justify="left").pack(anchor="w")
+        self.wissen_me = tk.StringVar(value="")
+        ttk.Label(c, textvariable=self.wissen_me, style="CardMuted.TLabel", wraplength=560,
+                  justify="left").pack(anchor="w", pady=(4, 6))
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text="Suchen", style="Card.TLabel").pack(side="left", padx=(0, 8))
+        self.wissen_q = tk.StringVar()
+        e = ttk.Entry(row, textvariable=self.wissen_q)
+        e.pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Alle zeigen", command=lambda: self.wissen_q.set("")).pack(side="left", padx=(8, 0))
+        self.wissen_q.trace_add("write", lambda *a: self.after_idle(self._wissen_render))
+        box = ttk.Frame(t, style="Card.TFrame", padding=2)
+        box.pack(fill="both", expand=True)
+        sb = ttk.Scrollbar(box, orient="vertical")
+        self.wtext = tk.Text(box, wrap="word", relief="flat", borderwidth=0, padx=12, pady=6, highlightthickness=0,
+                             yscrollcommand=sb.set, cursor="arrow")
+        sb.configure(command=self.wtext.yview)
+        sb.pack(side="right", fill="y")
+        self.wtext.pack(side="left", fill="both", expand=True)
+        self.wtext.bind("<Key>", lambda e: "break" if e.state & 4 == 0 and e.keysym not in
+                        ("Up", "Down", "Prior", "Next", "Home", "End") else None)
+        self._wissen_render()
+
+    def _wissen_render(self):
+        if not hasattr(self, "wtext"):
+            return
+        q = self.wissen_q.get()
+        rows = wissen_lines(q)
+        self.wtext.configure(state="normal")
+        self.wtext.delete("1.0", "end")
+        if not rows:
+            self.wtext.insert("end", "Dazu weiß die KI noch nichts. Anderes Stichwort probieren.", "t")
+        for kind, text in rows:
+            self.wtext.insert("end", text + "\n", kind)
+        self.wtext.configure(state="disabled")
+        n_f = sum(len(f) for _t, f in WISSEN_MECHANIK)
+        self.wissen_head.set(f"Die KI kennt {n_f} Spielregeln, {len(WISSEN_KLASSEN)} Klassen, {len(WISSEN_BRAWLER)} "
+                             f"Brawler-Steckbriefe und 6 Modi. Davon wirken Klasse, Brawler und Kampflagen direkt im Verhalten.")
+        info = wissen_brawler_info(self.brawler_name)
+        self.wissen_me.set(f"Dein Brawler {self.brawler_name}: {info[0]} {info[1]}" if info and self.brawler_name else
+                           (f"Dein Brawler {self.brawler_name}: noch kein eigener Steckbrief, die KI nutzt die Klasse "
+                            f"({self.brawler_class or 'unbekannt'})." if self.brawler_name else ""))
 
     def reset_brain(self):
         if messagebox.askyesno("Gehirn zurücksetzen", "Wirklich alles Gelernte löschen?"):
@@ -4698,9 +5096,11 @@ class App(tk.Tk):
 
     def _tab_changed(self, _e=None):
         try:
-            if self.tabs.tab(self.tabs.select(), "text") == "Brawler" and not self.brawlers \
-                    and not self.b_loading:
+            tab = self.tabs.tab(self.tabs.select(), "text")
+            if tab == "Brawler" and not self.brawlers and not self.b_loading:
                 self.reload_brawlers()
+            elif tab == "Wissen":
+                self._wissen_render()
         except Exception:
             pass
 
