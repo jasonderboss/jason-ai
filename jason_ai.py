@@ -27,7 +27,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.6.2"
+VERSION = "1.7.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -157,6 +157,23 @@ def profile_for(mode_name, brawler_class):
     return p["range"], p["aggr"]
 
 
+THEMES = {
+    "dark": dict(bg="#14161b", card="#1e222a", fg="#eceef4", muted="#8d96a8", accent="#6c5ce7",
+                 accent_hover="#8173f0", ok="#2fbf71", ok_hover="#46d287", err="#e5484d",
+                 err_hover="#f06a6e", warn="#f5a524", btn="#2a303b", btn_hover="#363d4b",
+                 btn_off="#222730", input="#12151a", border="#2f3541", sel="#3b3f7a"),
+    "light": dict(bg="#eef0f5", card="#ffffff", fg="#1b1f27", muted="#6a7385", accent="#5848e5",
+                  accent_hover="#6e60f0", ok="#1f9d5a", ok_hover="#2bb36b", err="#d83a40",
+                  err_hover="#e5545a", warn="#b87400", btn="#e3e7ef", btn_hover="#d3d9e5",
+                  btn_off="#eef0f5", input="#f3f5f9", border="#d5dae5", sel="#dcd8ff"),
+}
+
+
+def dist_label(v):
+    return ("sehr nah", "nah", "mittel", "fern", "sehr fern")[
+        0 if v < 0.16 else 1 if v < 0.21 else 2 if v < 0.27 else 3 if v < 0.33 else 4]
+
+
 BRAWLER_APIS = ["https://api.brawlify.com/v1/brawlers", "https://api.brawlapi.com/v1/brawlers"]
 BRAWLER_IMG = "https://cdn.brawlify.com/brawlers/borderless/{id}.png"
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
@@ -245,7 +262,7 @@ SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settin
 DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         super=True, update_url=DEFAULT_UPDATE_URL, auto_update=True,
                         auto_start=True, adb_path="",
-                        brawler_id=0, brawler_name="", brawler_class="")
+                        brawler_id=0, brawler_name="", brawler_class="", theme="dark")
 
 
 def load_settings():
@@ -710,8 +727,11 @@ class App(tk.Tk):
             self.iconbitmap(os.path.join(os.path.dirname(os.path.abspath(__file__)), "jason_ai.ico"))
         except Exception:
             pass
-        self.geometry("560x640")
+        self.geometry("660x840")
+        self.minsize(620, 680)
         self.cfg = load_settings()
+        self.theme = self.cfg.get("theme") if self.cfg.get("theme") in THEMES else "dark"
+        self.P = THEMES[self.theme]
         self.adb_custom = self.cfg.get("adb_path", "")
         set_adb_path(self.adb_custom)
         self.bot = None
@@ -733,118 +753,284 @@ class App(tk.Tk):
         self.auto_update = tk.BooleanVar(value=self.cfg["auto_update"])
         self.auto_start = tk.BooleanVar(value=self.cfg["auto_start"])
 
-        self.build_menu()
-        self.build_tabs()
+        self.build_ui()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(500, self.refresh)
         if self.auto_update.get() and self.update_url.get():
             self.after(1200, lambda: self.start_update_check(True))   # erst wenn das Fenster läuft
 
-    # ---- Menü -------------------------------------------------------------
-    def build_menu(self):
-        mb = tk.Menu(self)
+    # ---- Aussehen (Hell / Dunkel) --------------------------------------------
+    def apply_theme(self, name=None):
+        if name in THEMES:
+            self.theme = name
+        P = self.P = THEMES[self.theme]
+        st = ttk.Style(self)
+        try:
+            st.theme_use("clam")
+        except tk.TclError:
+            pass
+        self.configure(bg=P["bg"])
+        st.configure(".", background=P["bg"], foreground=P["fg"], fieldbackground=P["input"],
+                     bordercolor=P["border"], lightcolor=P["bg"], darkcolor=P["bg"],
+                     troughcolor=P["input"], focuscolor=P["bg"], font=("Segoe UI", 10))
+        st.configure("TFrame", background=P["bg"])
+        st.configure("Card.TFrame", background=P["card"])
+        st.configure("TLabel", background=P["bg"], foreground=P["fg"])
+        st.configure("Card.TLabel", background=P["card"], foreground=P["fg"])
+        st.configure("Muted.TLabel", background=P["bg"], foreground=P["muted"])
+        st.configure("CardMuted.TLabel", background=P["card"], foreground=P["muted"])
+        st.configure("Title.TLabel", background=P["bg"], foreground=P["fg"], font=("Segoe UI", 19, "bold"))
+        st.configure("H2.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 11, "bold"))
+        st.configure("Big.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 15, "bold"))
+        st.configure("Pill.TLabel", background=P["bg"], foreground=P["muted"], font=("Segoe UI", 10, "bold"))
 
-        m_bot = tk.Menu(mb, tearoff=0)
-        m_bot.add_command(label="Bereit machen", command=self.prepare)
-        m_bot.add_separator()
-        m_bot.add_command(label="Start / Stop", command=self.toggle)
-        m_bot.add_command(label="Pause / Weiter", command=self.toggle_pause)
-        m_bot.add_separator()
-        m_bot.add_command(label="Beenden", command=self.on_close)
-        mb.add_cascade(label="Bot", menu=m_bot)
+        def button(style, bg, hover, fg="#ffffff", pad=(14, 9)):
+            st.configure(style, background=bg, foreground=fg, borderwidth=0, focusthickness=0,
+                         focuscolor=bg, padding=pad, relief="flat",
+                         lightcolor=bg, darkcolor=bg, bordercolor=bg)
+            st.map(style, background=[("disabled", P["btn_off"]), ("pressed", hover), ("active", hover)],
+                   foreground=[("disabled", P["muted"])],
+                   lightcolor=[("active", hover)], darkcolor=[("active", hover)],
+                   bordercolor=[("active", hover)])
+        button("TButton", P["btn"], P["btn_hover"], P["fg"])
+        button("Accent.TButton", P["accent"], P["accent_hover"])
+        button("Go.TButton", P["ok"], P["ok_hover"])
+        button("Stop.TButton", P["err"], P["err_hover"])
+        button("Seg.TButton", P["btn"], P["btn_hover"], P["muted"], (12, 5))
+        button("SegOn.TButton", P["accent"], P["accent_hover"], "#ffffff", (12, 5))
 
-        m_mode = tk.Menu(mb, tearoff=0)
-        for name in MODES:
-            m_mode.add_radiobutton(label=name, variable=self.mode_var, value=name,
-                                   command=self.on_mode)
-        mb.add_cascade(label="Modus", menu=m_mode)
+        st.configure("TNotebook", background=P["bg"], borderwidth=0, tabmargins=(0, 0, 0, 0))
+        st.configure("TNotebook.Tab", background=P["btn"], foreground=P["muted"], padding=(20, 9),
+                     borderwidth=0, font=("Segoe UI", 10, "bold"),
+                     lightcolor=P["btn"], bordercolor=P["btn"])
+        st.map("TNotebook.Tab",
+               background=[("selected", P["accent"]), ("active", P["btn_hover"])],
+               foreground=[("selected", "#ffffff"), ("active", P["fg"])],
+               lightcolor=[("selected", P["accent"])], bordercolor=[("selected", P["accent"])],
+               padding=[("selected", (20, 9))], expand=[("selected", (0, 0, 0, 0))])
 
-        m_stat = tk.Menu(mb, tearoff=0)
-        m_stat.add_command(label="Bot-Status anzeigen", command=lambda: self.tabs.select(self.tab_status))
-        m_stat.add_command(label="Verbindung prüfen", command=self.check_connection)
-        m_stat.add_command(label="Debug-Screenshot speichern", command=self.debug_screenshot)
-        m_stat.add_command(label="ADB-Programm auswählen ...", command=self.select_adb)
-        mb.add_cascade(label="Status", menu=m_stat)
+        st.configure("TEntry", fieldbackground=P["input"], foreground=P["fg"], insertcolor=P["fg"],
+                     bordercolor=P["border"], lightcolor=P["input"], darkcolor=P["input"], padding=7)
+        st.map("TEntry", bordercolor=[("focus", P["accent"])], lightcolor=[("focus", P["accent"])])
+        st.configure("TCombobox", fieldbackground=P["input"], background=P["btn"], foreground=P["fg"],
+                     arrowcolor=P["fg"], bordercolor=P["border"], lightcolor=P["input"],
+                     darkcolor=P["input"], padding=7, selectbackground=P["input"],
+                     selectforeground=P["fg"])
+        st.map("TCombobox", fieldbackground=[("readonly", P["input"])],
+               foreground=[("readonly", P["fg"])], background=[("active", P["btn_hover"])],
+               selectbackground=[("readonly", P["input"])], selectforeground=[("readonly", P["fg"])])
+        self.option_add("*TCombobox*Listbox.background", P["input"])
+        self.option_add("*TCombobox*Listbox.foreground", P["fg"])
+        self.option_add("*TCombobox*Listbox.selectBackground", P["accent"])
+        self.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
 
-        m_up = tk.Menu(mb, tearoff=0)
-        m_up.add_command(label="Nach Updates suchen", command=lambda: self.start_update_check(False))
-        m_up.add_command(label="Update aus Datei ...", command=self.update_from_file)
-        m_up.add_command(label="Update aus Zwischenablage", command=self.update_from_clipboard)
-        m_up.add_command(label="Update-Quelle festlegen ...", command=self.set_update_url)
-        m_up.add_checkbutton(label="Beim Start automatisch suchen", variable=self.auto_update)
-        mb.add_cascade(label="Updates", menu=m_up)
+        st.configure("Card.TCheckbutton", background=P["card"], foreground=P["fg"],
+                     focuscolor=P["card"], indicatorbackground=P["input"],
+                     indicatorforeground="#ffffff", upperbordercolor=P["border"],
+                     lowerbordercolor=P["border"], padding=3)
+        st.map("Card.TCheckbutton", background=[("active", P["card"])],
+               indicatorbackground=[("selected", P["accent"]), ("!selected", P["input"])],
+               indicatorforeground=[("selected", "#ffffff")])
+        st.configure("Card.Horizontal.TScale", background=P["accent"], troughcolor=P["input"],
+                     bordercolor=P["border"], lightcolor=P["accent"], darkcolor=P["accent"])
+        st.map("Card.Horizontal.TScale", background=[("active", P["accent_hover"])])
+        st.configure("Vertical.TScrollbar", background=P["btn"], troughcolor=P["card"],
+                     bordercolor=P["card"], arrowcolor=P["fg"], lightcolor=P["btn"], darkcolor=P["btn"])
+        st.map("Vertical.TScrollbar", background=[("active", P["btn_hover"])])
 
-        m_help = tk.Menu(mb, tearoff=0)
-        m_help.add_command(label="Über", command=lambda: messagebox.showinfo(
-            "Über", f"Jason AI\nVersion {VERSION}\n\n"
-                    "Hinweis: Supercell verbietet Bots - Account kann gesperrt werden."))
-        mb.add_cascade(label="Hilfe", menu=m_help)
-        self.config(menu=mb)
+        # Widgets ohne ttk-Stil von Hand umfärben
+        if hasattr(self, "logbox"):
+            self.logbox.configure(bg=P["input"], fg=P["fg"], insertbackground=P["fg"],
+                                  selectbackground=P["accent"], selectforeground="#ffffff")
+            self.logbox.tag_configure("time", foreground=P["muted"])
+            self.logbox.tag_configure("ok", foreground=P["ok"])
+            self.logbox.tag_configure("err", foreground=P["err"])
+            self.logbox.tag_configure("info", foreground=P["fg"])
+        for w in getattr(self, "_card_plain", []):
+            w.configure(bg=P["card"])
+        for w in getattr(self, "_box_plain", []):
+            w.configure(bg=P["input"])
+        for bid, btn in getattr(self, "b_buttons", {}).items():
+            self._style_brawler_button(btn, bid == self.brawler_id)
+        if hasattr(self, "btn_light"):
+            self.btn_light.configure(style="SegOn.TButton" if self.theme == "light" else "Seg.TButton")
+            self.btn_dark.configure(style="SegOn.TButton" if self.theme == "dark" else "Seg.TButton")
+        self._titlebar()
 
-    # ---- Tabs -------------------------------------------------------------
-    def build_tabs(self):
+    def _titlebar(self):
+        """Dunkle Titelleiste unter Windows 10/11 (wird sonst nicht mit umgefärbt)."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            self.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
+            val = ctypes.c_int(1 if self.theme == "dark" else 0)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:
+            pass
+
+    def set_theme(self, name):
+        self.apply_theme(name)
+        self.log(f"Design: {'Dunkel' if name == 'dark' else 'Hell'}")
+
+    def _style_brawler_button(self, btn, selected):
+        P = self.P
+        try:
+            btn.configure(bg=P["sel"] if selected else P["card"], fg=P["fg"],
+                          activebackground=P["btn_hover"], activeforeground=P["fg"],
+                          highlightthickness=0, highlightbackground=P["card"],
+                          highlightcolor=P["accent"], bd=0, relief="flat")
+        except Exception:
+            pass
+
+    # ---- Aufbau ---------------------------------------------------------------
+    def card(self, parent, title=None, pady=(0, 10), fill="x", expand=False):
+        outer = ttk.Frame(parent, style="Card.TFrame", padding=14)
+        outer.pack(fill=fill, expand=expand, pady=pady)
+        if title:
+            ttk.Label(outer, text=title, style="H2.TLabel").pack(anchor="w", pady=(0, 8))
+        return outer
+
+    def _box(self, parent, size):
+        """Quadratisches Bildfeld mit fester Pixelgröße."""
+        box = tk.Frame(parent, width=size, height=size)
+        box.pack_propagate(False)
+        lbl = tk.Label(box)
+        lbl.pack(fill="both", expand=True)
+        self._box_plain += [box, lbl]
+        return box, lbl
+
+    def build_ui(self):
+        self._card_plain, self._box_plain = [], []
+        # Kopfzeile: Name, Status, Hell/Dunkel
+        head = ttk.Frame(self, padding=(18, 14, 18, 2))
+        head.pack(fill="x")
+        left = ttk.Frame(head)
+        left.pack(side="left")
+        ttk.Label(left, text="Jason AI", style="Title.TLabel").pack(side="left")
+        ttk.Label(left, text=f"  v{VERSION}", style="Muted.TLabel").pack(side="left", pady=(9, 0))
+        right = ttk.Frame(head)
+        right.pack(side="right")
+        self.btn_light = ttk.Button(right, text="Hell", command=lambda: self.set_theme("light"))
+        self.btn_light.pack(side="left", padx=(0, 4))
+        self.btn_dark = ttk.Button(right, text="Dunkel", command=lambda: self.set_theme("dark"))
+        self.btn_dark.pack(side="left")
+        self.pill = ttk.Label(head, text="● Noch nicht verbunden", style="Pill.TLabel")
+        self.pill.pack(side="right", padx=16)
+
         self.tabs = ttk.Notebook(self)
-        self.tabs.pack(fill="both", expand=True, padx=8, pady=8)
+        self.tabs.pack(fill="both", expand=True, padx=18, pady=(8, 18))
 
-        # Steuerung
-        t1 = ttk.Frame(self.tabs, padding=12)
-        self.tabs.add(t1, text="Steuerung")
-        ttk.Label(t1, text="ADB-Adresse (BlueStacks):").pack(anchor="w")
-        ttk.Entry(t1, textvariable=self.serial).pack(fill="x", pady=(0, 8))
+        self._build_control_tab()
+        self._build_brawler_tab()
+        self._build_status_tab()
+        self._build_update_tab()
+        self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
+        self.apply_theme()
+        self.on_dist()
 
-        ttk.Label(t1, text="Spielmodus:").pack(anchor="w")
-        cb = ttk.Combobox(t1, textvariable=self.mode_var, values=list(MODES), state="readonly")
-        cb.pack(fill="x", pady=(0, 8))
+    def _page(self, title):
+        page = ttk.Frame(self.tabs, padding=(0, 14, 0, 0))
+        self.tabs.add(page, text=title)
+        return page
+
+    def _build_control_tab(self):
+        t1 = self._page("Steuerung")
+
+        c1 = self.card(t1, "1 · Verbindung")
+        row = ttk.Frame(c1, style="Card.TFrame")
+        row.pack(fill="x")
+        ttk.Entry(row, textvariable=self.serial).pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Prüfen", command=self.check_connection).pack(side="left", padx=(8, 0))
+        ttk.Button(row, text="ADB wählen …", command=self.select_adb).pack(side="left", padx=(8, 0))
+        ttk.Label(c1, style="CardMuted.TLabel", wraplength=540, justify="left", text=(
+            "BlueStacks: Zahnrad → Erweitert → ADB einschalten. "
+            "Die Adresse sucht die App beim Bereitmachen auch selbst.")).pack(anchor="w", pady=(8, 0))
+
+        c2 = self.card(t1, "2 · Spiel")
+        g = ttk.Frame(c2, style="Card.TFrame")
+        g.pack(fill="x")
+        g.columnconfigure(1, weight=1)
+        ttk.Label(g, text="Modus", style="Card.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 16), pady=4)
+        cb = ttk.Combobox(g, textvariable=self.mode_var, values=list(MODES), state="readonly")
+        cb.grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
         cb.bind("<<ComboboxSelected>>", lambda e: self.on_mode())
+        ttk.Label(g, text="Brawler", style="Card.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 16), pady=4)
+        bf = ttk.Frame(g, style="Card.TFrame")
+        bf.grid(row=1, column=1, sticky="w", pady=4)
+        box, self.ctl_img = self._box(bf, 52)
+        box.pack(side="left", padx=(0, 10))
+        tf = ttk.Frame(bf, style="Card.TFrame")
+        tf.pack(side="left")
+        self.ctl_name = tk.StringVar(value="Kein Brawler gewählt")
+        self.ctl_cls = tk.StringVar(value="")
+        ttk.Label(tf, textvariable=self.ctl_name, style="Card.TLabel",
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        ttk.Label(tf, textvariable=self.ctl_cls, style="CardMuted.TLabel").pack(anchor="w")
+        ttk.Button(g, text="Ändern", command=lambda: self.tabs.select(1)).grid(row=1, column=2, padx=(10, 0))
 
-        ttk.Label(t1, text="Kampfdistanz (nah <-> fern):").pack(anchor="w")
-        ttk.Scale(t1, from_=0.10, to=0.40, variable=self.dist,
-                  command=self.on_dist).pack(fill="x", pady=(0, 8))
-        ttk.Checkbutton(t1, text="Super automatisch einsetzen", variable=self.sup,
-                        command=self.on_sup).pack(anchor="w")
-        ttk.Checkbutton(t1, text="Nach Bereit machen automatisch losspielen",
-                        variable=self.auto_start).pack(anchor="w")
+        c3 = self.card(t1, "3 · Verhalten")
+        r = ttk.Frame(c3, style="Card.TFrame")
+        r.pack(fill="x")
+        ttk.Label(r, text="Kampfdistanz", style="Card.TLabel").pack(side="left")
+        self.dist_txt = tk.StringVar()
+        ttk.Label(r, textvariable=self.dist_txt, style="CardMuted.TLabel").pack(side="right")
+        sr = ttk.Frame(c3, style="Card.TFrame")
+        sr.pack(fill="x", pady=(2, 8))
+        ttk.Label(sr, text="Nah", style="CardMuted.TLabel").pack(side="left")
+        ttk.Scale(sr, from_=0.10, to=0.40, variable=self.dist, command=self.on_dist,
+                  style="Card.Horizontal.TScale").pack(side="left", fill="x", expand=True, padx=10)
+        ttk.Label(sr, text="Fern", style="CardMuted.TLabel").pack(side="left")
+        ttk.Checkbutton(c3, text="Super automatisch einsetzen", variable=self.sup,
+                        command=self.on_sup, style="Card.TCheckbutton").pack(anchor="w")
+        ttk.Checkbutton(c3, text="Nach „Bereit machen“ automatisch losspielen",
+                        variable=self.auto_start, style="Card.TCheckbutton").pack(anchor="w")
 
-        row = ttk.Frame(t1)
-        row.pack(fill="x", pady=8)
-        self.btn_ready = ttk.Button(row, text="Bereit machen", command=self.prepare)
-        self.btn_ready.pack(side="left", expand=True, fill="x", padx=(0, 4))
-        self.btn_start = ttk.Button(row, text="Start", command=self.toggle)
-        self.btn_start.pack(side="left", expand=True, fill="x", padx=4)
-        self.btn_pause = ttk.Button(row, text="Pause", command=self.toggle_pause)
-        self.btn_pause.pack(side="left", expand=True, fill="x", padx=(4, 0))
+        act = ttk.Frame(t1)
+        act.pack(fill="x", pady=(0, 10))
+        self.btn_ready = ttk.Button(act, text="Bereit machen", style="Accent.TButton", command=self.prepare)
+        self.btn_ready.pack(side="left", expand=True, fill="x", padx=(0, 6))
+        self.btn_start = ttk.Button(act, text="Start", style="Go.TButton", command=self.toggle)
+        self.btn_start.pack(side="left", expand=True, fill="x", padx=6)
+        self.btn_pause = ttk.Button(act, text="Pause", command=self.toggle_pause)
+        self.btn_pause.pack(side="left", expand=True, fill="x", padx=(6, 0))
 
-        ttk.Button(t1, text="⟳ Update", command=self.quick_update).pack(fill="x", pady=(0, 8))
-        self.logbox = tk.Text(t1, height=10, state="disabled")
+        lc = self.card(t1, None, pady=(0, 0), fill="both", expand=True)
+        hd = ttk.Frame(lc, style="Card.TFrame")
+        hd.pack(fill="x", pady=(0, 8))
+        ttk.Label(hd, text="Protokoll", style="H2.TLabel").pack(side="left")
+        ttk.Button(hd, text="Leeren", style="Seg.TButton", command=self.clear_log).pack(side="right")
+        self.logbox = tk.Text(lc, height=6, state="disabled", relief="flat", wrap="word",
+                              font=("Consolas", 9), borderwidth=0, padx=8, pady=6, highlightthickness=0)
         self.logbox.pack(fill="both", expand=True)
 
-        # Brawler
-        t_b = ttk.Frame(self.tabs, padding=8)
-        self.tabs.add(t_b, text="Brawler")
-        top = ttk.Frame(t_b)
-        top.pack(fill="x")
-        img_box = tk.Frame(top, width=96, height=96, bg="#e4e4e4")
-        img_box.pack(side="left", padx=(0, 10))
-        img_box.pack_propagate(False)
-        self.sel_img = tk.Label(img_box, bg="#e4e4e4")
-        self.sel_img.pack(fill="both", expand=True)
-        info = ttk.Frame(top)
+    def _build_brawler_tab(self):
+        t_b = self._page("Brawler")
+        top = self.card(t_b)
+        box, self.sel_img = self._box(top, 96)
+        box.pack(side="left", padx=(0, 14))
+        info = ttk.Frame(top, style="Card.TFrame")
         info.pack(side="left", fill="x", expand=True)
         self.sel_name = tk.StringVar(value="Kein Brawler gewählt")
         self.sel_cls = tk.StringVar(value="Wähle unten, welchen Brawler du spielst.")
-        ttk.Label(info, textvariable=self.sel_name, font=("Segoe UI", 14, "bold")).pack(anchor="w")
-        ttk.Label(info, textvariable=self.sel_cls, wraplength=360, foreground="#555").pack(anchor="w")
         self.b_status = tk.StringVar(value="")
-        ttk.Label(info, textvariable=self.b_status, foreground="#666", wraplength=380,
-                  justify="left").pack(anchor="w", pady=(4, 0))
+        ttk.Label(info, textvariable=self.sel_name, style="Big.TLabel").pack(anchor="w")
+        ttk.Label(info, textvariable=self.sel_cls, style="CardMuted.TLabel", wraplength=380,
+                  justify="left").pack(anchor="w", pady=(2, 0))
+        ttk.Label(info, textvariable=self.b_status, style="CardMuted.TLabel", wraplength=380,
+                  justify="left").pack(anchor="w", pady=(6, 0))
+
         bar = ttk.Frame(t_b)
-        bar.pack(fill="x", pady=(8, 4))
-        ttk.Label(bar, text="Suche:").pack(side="left")
+        bar.pack(fill="x", pady=(0, 10))
         self.b_search = tk.StringVar()
         self.b_search.trace_add("write", lambda *a: self.filter_brawlers())
-        ttk.Entry(bar, textvariable=self.b_search).pack(side="left", fill="x", expand=True, padx=6)
-        ttk.Button(bar, text="Neu laden", command=self.reload_brawlers).pack(side="left")
-        wrap = ttk.Frame(t_b)
+        ttk.Entry(bar, textvariable=self.b_search).pack(side="left", fill="x", expand=True)
+        ttk.Button(bar, text="Neu laden", command=self.reload_brawlers).pack(side="left", padx=(8, 0))
+        ttk.Label(t_b, text="Suche nach Name oder Klasse (z. B. Tank, Sniper)", style="Muted.TLabel").pack(
+            anchor="w", pady=(0, 6))
+
+        wrap = ttk.Frame(t_b, style="Card.TFrame", padding=8)
         wrap.pack(fill="both", expand=True)
         self.b_canvas = tk.Canvas(wrap, highlightthickness=0)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.b_canvas.yview)
@@ -852,60 +1038,87 @@ class App(tk.Tk):
         sb.pack(side="right", fill="y")
         self.b_canvas.pack(side="left", fill="both", expand=True)
         self.b_grid = tk.Frame(self.b_canvas)
+        self._card_plain += [self.b_canvas, self.b_grid]
         self.b_canvas.create_window((0, 0), window=self.b_grid, anchor="nw")
         self.b_grid.bind("<Configure>", lambda e: self.b_canvas.configure(
             scrollregion=self.b_canvas.bbox("all")))
         self.b_canvas.bind("<Enter>", lambda e: self.b_canvas.bind_all("<MouseWheel>", self._wheel))
         self.b_canvas.bind("<Leave>", lambda e: self.b_canvas.unbind_all("<MouseWheel>"))
         self.b_canvas.bind("<Configure>", self._canvas_resized)
-        self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
 
-        # Status
-        self.tab_status = ttk.Frame(self.tabs, padding=12)
-        self.tabs.add(self.tab_status, text="Bot-Status")
-        self.sv = {}
-        for key, label in [("conn", "Verbindung"), ("bot", "Bot"), ("state", "Zustand"),
-                           ("mode", "Modus"), ("brawler", "Brawler"), ("ready", "Bereit"), ("enemies", "Gegner sichtbar"),
-                           ("matches", "Matches gespielt"), ("time", "Laufzeit"),
-                           ("action", "Letzte Aktion"), ("error", "Letzter Fehler"),
-                           ("version", "Version")]:
-            r = ttk.Frame(self.tab_status)
-            r.pack(fill="x", pady=2)
-            ttk.Label(r, text=label + ":", width=18).pack(side="left")
-            self.sv[key] = tk.StringVar(value="–")
-            ttk.Label(r, textvariable=self.sv[key], wraplength=300).pack(side="left")
+    def _build_status_tab(self):
+        self.tab_status = self._page("Status")
+        self.sv, self.sv_lbl = {}, {}
 
-        # Updates
-        t3 = ttk.Frame(self.tabs, padding=12)
-        self.tabs.add(t3, text="Updates")
-        ttk.Label(t3, text=f"Installierte Version: {VERSION}").pack(anchor="w", pady=(0, 8))
-        ttk.Button(t3, text="Update aus Zwischenablage installieren",
-                   command=self.update_from_clipboard).pack(fill="x")
-        ttk.Button(t3, text="Update aus Datei installieren ...",
-                   command=self.update_from_file).pack(fill="x", pady=(6, 0))
-        ttk.Label(t3, foreground="#666", justify="left", wraplength=440, text=(
-            "Neuen Code aus dem Chat kopieren (Kopieren-Knopf am Code-Block), "
-            "dann hier klicken. Kein Download, kein Entpacken nötig.")).pack(anchor="w", pady=(4, 12))
-        ttk.Label(t3, text="Update-Quelle (https-Link zu version.json):").pack(anchor="w")
-        ttk.Entry(t3, textvariable=self.update_url).pack(fill="x", pady=(0, 8))
-        ttk.Checkbutton(t3, text="Beim Start automatisch nach Updates suchen",
-                        variable=self.auto_update).pack(anchor="w")
-        ttk.Button(t3, text="Nach Updates suchen",
-                   command=lambda: self.start_update_check(False)).pack(fill="x", pady=8)
-        ttk.Label(t3, justify="left", foreground="#666", text=(
-            "version.json Format:\n"
-            '{"version": "1.2.0",\n "download": "https://.../brawl_bot.py",\n'
-            ' "notes": "Was ist neu"}\n\n'
-            "Vor jedem Update wird eine Sicherung (brawl_bot.py.bak) angelegt.")).pack(anchor="w")
+        def group(title, items):
+            c = self.card(self.tab_status, title)
+            c.columnconfigure(1, weight=1)
+            g = ttk.Frame(c, style="Card.TFrame")
+            g.pack(fill="x")
+            g.columnconfigure(1, weight=1)
+            for i, (key, label) in enumerate(items):
+                ttk.Label(g, text=label, style="CardMuted.TLabel", width=18).grid(
+                    row=i, column=0, sticky="nw", pady=2)
+                self.sv[key] = tk.StringVar(value="–")
+                lbl = ttk.Label(g, textvariable=self.sv[key], style="Card.TLabel", wraplength=340,
+                                justify="left")
+                lbl.grid(row=i, column=1, sticky="w", pady=2)
+                self.sv_lbl[key] = lbl
+
+        group("Allgemein", [("conn", "Verbindung"), ("bot", "Bot"), ("state", "Zustand"),
+                            ("ready", "Bereit")])
+        group("Spiel", [("mode", "Modus"), ("brawler", "Brawler"), ("enemies", "Gegner sichtbar"),
+                        ("matches", "Matches gespielt"), ("time", "Laufzeit")])
+        group("Details", [("action", "Letzte Aktion"), ("error", "Letzter Fehler"),
+                          ("version", "Version")])
+        row = ttk.Frame(self.tab_status)
+        row.pack(fill="x")
+        ttk.Button(row, text="Verbindung prüfen", command=self.check_connection).pack(
+            side="left", expand=True, fill="x", padx=(0, 6))
+        ttk.Button(row, text="Debug-Screenshot speichern", command=self.debug_screenshot).pack(
+            side="left", expand=True, fill="x", padx=(6, 0))
+
+    def _build_update_tab(self):
+        t3 = self._page("Updates")
+        c1 = self.card(t3, "Version")
+        ttk.Label(c1, text=f"Installiert: {VERSION}", style="Big.TLabel").pack(anchor="w")
+        ttk.Label(c1, style="CardMuted.TLabel", wraplength=540, justify="left", text=(
+            "Neue Versionen holt die App aus dem Internet. Vor jedem Update wird "
+            "eine Sicherung (jason_ai.py.bak) angelegt.")).pack(anchor="w", pady=(2, 10))
+        ttk.Button(c1, text="Nach Updates suchen", style="Accent.TButton",
+                   command=lambda: self.start_update_check(False)).pack(fill="x")
+        ttk.Checkbutton(c1, text="Beim Start automatisch nach Updates suchen",
+                        variable=self.auto_update, style="Card.TCheckbutton").pack(anchor="w", pady=(10, 0))
+
+        c2 = self.card(t3, "Andere Wege")
+        ttk.Button(c2, text="Update aus Datei …", command=self.update_from_file).pack(fill="x")
+        ttk.Button(c2, text="Update aus Zwischenablage", command=self.update_from_clipboard).pack(
+            fill="x", pady=(8, 0))
+        ttk.Label(c2, text="Update-Quelle (https-Link zur version.json):", style="CardMuted.TLabel").pack(
+            anchor="w", pady=(12, 4))
+        ttk.Entry(c2, textvariable=self.update_url).pack(fill="x")
+
+        ttk.Label(t3, style="Muted.TLabel", wraplength=560, justify="left", text=(
+            "Hinweis: Supercell verbietet Bots in den Nutzungsbedingungen. "
+            "Dein Account kann gesperrt werden.")).pack(anchor="w", pady=(4, 0))
 
     # ---- Hilfsfunktionen -------------------------------------------------
     def log(self, msg):
+        tag = "ok" if msg.startswith("✓") or msg.startswith("Bereit!") else \
+              "err" if msg.startswith("✗") or "Fehler" in msg or "Nicht bereit" in msg else "info"
+
         def _w():
             self.logbox.configure(state="normal")
-            self.logbox.insert("end", time.strftime("%H:%M:%S ") + msg + "\n")
+            self.logbox.insert("end", time.strftime("%H:%M:%S  "), "time")
+            self.logbox.insert("end", msg + "\n", tag)
             self.logbox.see("end")
             self.logbox.configure(state="disabled")
         self.after(0, _w)
+
+    def clear_log(self):
+        self.logbox.configure(state="normal")
+        self.logbox.delete("1.0", "end")
+        self.logbox.configure(state="disabled")
 
     def get_bot(self):
         if self.bot is None:
@@ -921,15 +1134,18 @@ class App(tk.Tk):
     def on_mode(self):
         name = self.mode_var.get()
         self.dist.set(profile_for(name, self.brawler_class)[0])
+        self.on_dist()
         self.sup.set(MODES[name]["super"])
         if self.bot:
             self.bot.brawler_class = self.brawler_class
             self.bot.apply_mode(name)
         self.log("Modus: " + name)
 
-    def on_dist(self, _):
+    def on_dist(self, _=None):
         if self.bot:
             self.bot.range_frac = self.dist.get()
+        v = self.dist.get()
+        self.dist_txt.set(f"{v:.2f}  ·  {dist_label(v)}")
 
     def on_sup(self):
         if self.bot:
@@ -1104,7 +1320,8 @@ class App(tk.Tk):
         for b in lst:
             btn = tk.Button(self.b_grid, text=b["name"], compound="top", width=9, height=4,
                             font=("Segoe UI", 8), wraplength=70, relief="flat", borderwidth=2,
-                            command=lambda bb=b: self.select_brawler(bb))
+                            cursor="hand2", command=lambda bb=b: self.select_brawler(bb))
+            self._style_brawler_button(btn, b["id"] == self.brawler_id)
             self.b_buttons[b["id"]] = btn
         self.filter_brawlers()
         self.b_status.set(f"{len(lst)} Brawler" + (" (aus dem Zwischenspeicher, Internet-Abruf: "
@@ -1168,6 +1385,7 @@ class App(tk.Tk):
         self.brawler_class = b.get("cls", "")
         rng, aggr = profile_for(self.mode_var.get(), self.brawler_class)
         self.dist.set(rng)
+        self.on_dist()
         if self.bot:
             self.bot.brawler_class = self.brawler_class
             self.bot.apply_mode(self.mode_var.get())
@@ -1178,20 +1396,22 @@ class App(tk.Tk):
 
     def _update_selection_view(self):
         for bid, btn in self.b_buttons.items():
-            try:
-                btn.configure(bg="#bcd7ff" if bid == self.brawler_id else self.cget("bg"))
-            except Exception:
-                pass
+            self._style_brawler_button(btn, bid == self.brawler_id)
         if self.brawler_name:
             self.sel_name.set(self.brawler_name)
             self.sel_cls.set(f"Klasse: {self.brawler_class or 'unbekannt'}. Der Bot passt "
                              "Abstand und Angriffslust daran an.")
+            self.ctl_name.set(self.brawler_name)
+            self.ctl_cls.set(self.brawler_class or "Klasse unbekannt")
             imgs = self.b_images.get(self.brawler_id)
             if imgs:
-                self.sel_img.configure(image=imgs[1])
-                self.sel_img.image = imgs[1]
+                for lbl in (self.sel_img, self.ctl_img):
+                    lbl.configure(image=imgs[1])
+                    lbl.image = imgs[1]
         else:
             self.sel_name.set("Kein Brawler gewählt")
+            self.ctl_name.set("Kein Brawler gewählt")
+            self.ctl_cls.set("")
 
     def select_adb(self):
         path = filedialog.askopenfilename(
@@ -1268,33 +1488,57 @@ class App(tk.Tk):
 
     # ---- Status-Anzeige -----------------------------------------------------------
     def refresh(self):
+        P = self.P
         b = self.bot
         s = b.s if b else {}
         c = s.get("connected")
-        self.sv["conn"].set("✓ Verbunden" if c else ("✗ Nicht verbunden" if c is False else "nicht geprüft"))
-        if b and b.running:
-            self.sv["bot"].set("⏸ Pausiert" if b.paused else "▶ Läuft")
-        else:
-            self.sv["bot"].set("■ Gestoppt")
-        self.sv["state"].set(s.get("state", "–"))
-        self.sv["mode"].set(self.mode_var.get())
-        self.sv["brawler"].set(self.brawler_name or "nicht gewählt")
-        r = s.get("ready")
-        self.sv["ready"].set("✓ Ja" if r else ("✗ Nein" if r is False else "nicht geprüft"))
-        self.sv["enemies"].set(str(s.get("enemies", 0)))
-        self.sv["matches"].set(str(s.get("matches", 0)))
-        st = s.get("started")
-        if b and b.running and st:
-            t = int(time.time() - st)
-            self.sv["time"].set(f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}")
-        self.sv["action"].set(s.get("action", "–"))
-        self.sv["error"].set(s.get("error", "–"))
-        self.sv["version"].set(VERSION)
-
         running = bool(b and b.running)
-        self.btn_start.config(text="Stop" if running else "Start")
-        self.btn_pause.config(text="Weiter" if (b and b.paused) else "Pause",
-                              state="normal" if running else "disabled")
+        r = s.get("ready")
+
+        def put(key, text, color=None):
+            self.sv[key].set(text)
+            self.sv_lbl[key].configure(foreground=color or P["fg"])
+
+        put("conn", "✓ Verbunden" if c else ("✗ Nicht verbunden" if c is False else "nicht geprüft"),
+            P["ok"] if c else (P["err"] if c is False else P["muted"]))
+        if running:
+            put("bot", "⏸ Pausiert" if b.paused else "▶ Läuft", P["warn"] if b.paused else P["ok"])
+        else:
+            put("bot", "■ Gestoppt", P["muted"])
+        put("state", s.get("state", "–"))
+        put("ready", "✓ Ja" if r else ("✗ Nein" if r is False else "nicht geprüft"),
+            P["ok"] if r else (P["err"] if r is False else P["muted"]))
+        put("mode", self.mode_var.get())
+        put("brawler", self.brawler_name or "nicht gewählt",
+            None if self.brawler_name else P["muted"])
+        put("enemies", str(s.get("enemies", 0)))
+        put("matches", str(s.get("matches", 0)))
+        st = s.get("started")
+        if running and st:
+            t = int(time.time() - st)
+            put("time", f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}")
+        put("action", s.get("action", "–"))
+        err = s.get("error", "–")
+        put("error", err, P["err"] if err not in ("–", "") else P["muted"])
+        put("version", VERSION)
+
+        # Kopfzeile: Status-Anzeige
+        if running:
+            txt, col = ("⏸ Pausiert", P["warn"]) if b.paused else ("▶ Läuft", P["ok"])
+        elif c:
+            txt, col = "● Verbunden", P["ok"]
+        elif c is False:
+            txt, col = "● Nicht verbunden", P["err"]
+        else:
+            txt, col = "● Noch nicht verbunden", P["muted"]
+        self.pill.configure(text=txt, foreground=col)
+
+        self.btn_start.configure(text="Stop" if running else "Start",
+                                 style="Stop.TButton" if running else "Go.TButton")
+        self.btn_pause.configure(text="Weiter" if (b and b.paused) else "Pause",
+                                 state="normal" if running else "disabled")
+        v = self.dist.get()
+        self.dist_txt.set(f"{v:.2f}  ·  {dist_label(v)}")
         self.after(500, self.refresh)
 
     def on_close(self, restart=False):
@@ -1306,7 +1550,8 @@ class App(tk.Tk):
                            auto_update=self.auto_update.get(),
                            auto_start=self.auto_start.get(),
                            adb_path=self.adb_custom, brawler_id=self.brawler_id,
-                           brawler_name=self.brawler_name, brawler_class=self.brawler_class))
+                           brawler_name=self.brawler_name, brawler_class=self.brawler_class,
+                           theme=self.theme))
         self.destroy()
         if restart:
             subprocess.Popen([sys.executable, os.path.abspath(__file__)])

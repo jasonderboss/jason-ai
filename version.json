@@ -1,5 +1,5 @@
 {
-  "version": "1.6.2",
+  "version": "1.7.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Updates kommen jetzt sofort an (kein Warten mehr auf GitHub). Brawler-Tab war leer: behoben."
+  "notes": "Neues Design: Hell- und Dunkelmodus, übersichtliche Karten statt Menüleiste, Status oben rechts, farbiges Protokoll."
 }
