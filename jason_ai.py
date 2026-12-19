@@ -27,7 +27,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -157,7 +157,7 @@ def profile_for(mode_name, brawler_class):
     return p["range"], p["aggr"]
 
 
-BRAWLER_API = "https://api.brawlify.com/v1/brawlers"
+BRAWLER_APIS = ["https://api.brawlify.com/v1/brawlers", "https://api.brawlapi.com/v1/brawlers"]
 BRAWLER_IMG = "https://cdn.brawlify.com/brawlers/borderless/{id}.png"
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
 IMG_DIR = os.path.join(CACHE_DIR, "brawler")
@@ -190,27 +190,30 @@ def parse_brawlers(data):
 
 def load_brawlers(force_online=False):
     """Liste aus dem Internet laden (und speichern); sonst die zuletzt gespeicherte nehmen.
-    Gibt (Liste, 'online'|'cache'|'none') zurück."""
-    try:
-        req = urllib.request.Request(BRAWLER_API, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            raw = r.read().decode("utf-8")
-        lst = parse_brawlers(json.loads(raw))
-        if lst:
-            os.makedirs(CACHE_DIR, exist_ok=True)
-            with open(BRAWLER_CACHE, "w", encoding="utf-8") as f:
-                json.dump(lst, f, ensure_ascii=False)
-            return lst, "online"
-    except Exception:
-        pass
+    Gibt (Liste, 'online'|'cache'|'none', Fehlertext) zurück."""
+    err = ""
+    for url in BRAWLER_APIS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                raw = r.read().decode("utf-8")
+            lst = parse_brawlers(json.loads(raw))
+            if lst:
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                with open(BRAWLER_CACHE, "w", encoding="utf-8") as f:
+                    json.dump(lst, f, ensure_ascii=False)
+                return lst, "online", ""
+            err = f"{url}: Antwort ohne Brawler"
+        except Exception as e:
+            err = f"{url}: {type(e).__name__}: {e}"
     try:
         with open(BRAWLER_CACHE, "r", encoding="utf-8") as f:
             lst = json.load(f)
         if lst:
-            return lst, "cache"
+            return lst, "cache", err
     except Exception:
         pass
-    return [], "none"
+    return [], "none", err
 
 
 def brawler_image_path(b):
@@ -813,8 +816,11 @@ class App(tk.Tk):
         self.tabs.add(t_b, text="Brawler")
         top = ttk.Frame(t_b)
         top.pack(fill="x")
-        self.sel_img = tk.Label(top, width=90, height=90)
-        self.sel_img.pack(side="left", padx=(0, 10))
+        img_box = tk.Frame(top, width=96, height=96, bg="#e4e4e4")
+        img_box.pack(side="left", padx=(0, 10))
+        img_box.pack_propagate(False)
+        self.sel_img = tk.Label(img_box, bg="#e4e4e4")
+        self.sel_img.pack(fill="both", expand=True)
         info = ttk.Frame(top)
         info.pack(side="left", fill="x", expand=True)
         self.sel_name = tk.StringVar(value="Kein Brawler gewählt")
@@ -822,7 +828,8 @@ class App(tk.Tk):
         ttk.Label(info, textvariable=self.sel_name, font=("Segoe UI", 14, "bold")).pack(anchor="w")
         ttk.Label(info, textvariable=self.sel_cls, wraplength=360, foreground="#555").pack(anchor="w")
         self.b_status = tk.StringVar(value="")
-        ttk.Label(info, textvariable=self.b_status, foreground="#666").pack(anchor="w", pady=(4, 0))
+        ttk.Label(info, textvariable=self.b_status, foreground="#666", wraplength=380,
+                  justify="left").pack(anchor="w", pady=(4, 0))
         bar = ttk.Frame(t_b)
         bar.pack(fill="x", pady=(8, 4))
         ttk.Label(bar, text="Suche:").pack(side="left")
@@ -1072,14 +1079,15 @@ class App(tk.Tk):
         self.b_status.set("Lade Brawler-Liste ...")
 
         def work():
-            lst, src = load_brawlers()
-            self.after(0, lambda: self._brawlers_loaded(lst, src))
+            lst, src, err = load_brawlers()
+            self.after(0, lambda: self._brawlers_loaded(lst, src, err))
         threading.Thread(target=work, daemon=True).start()
 
-    def _brawlers_loaded(self, lst, src):
+    def _brawlers_loaded(self, lst, src, err=""):
         self.b_loading = False
         if not lst:
-            self.b_status.set("Liste konnte nicht geladen werden (Internet?). Klicke auf Neu laden.")
+            self.b_status.set("Liste konnte nicht geladen werden. Klicke auf Neu laden.\n" + err)
+            self.log("✗ Brawler-Liste: " + err)
             return
         self.brawlers = lst
         for w in self.b_grid.winfo_children():
@@ -1092,7 +1100,8 @@ class App(tk.Tk):
                             command=lambda bb=b: self.select_brawler(bb))
             self.b_buttons[b["id"]] = btn
         self.filter_brawlers()
-        self.b_status.set(f"{len(lst)} Brawler" + (" (aus dem Zwischenspeicher)" if src == "cache" else ""))
+        self.b_status.set(f"{len(lst)} Brawler" + (" (aus dem Zwischenspeicher, Internet-Abruf: "
+                          + err[:80] + ")" if src == "cache" else ""))
         self._update_selection_view()
         threading.Thread(target=self._load_images, args=(list(lst),), daemon=True).start()
 
@@ -1108,7 +1117,8 @@ class App(tk.Tk):
             return
         try:
             img = tk.PhotoImage(file=path)
-            small = img.subsample(3, 3)          # 170 px -> ca. 57 px
+            f = max(1, round(max(img.width(), img.height()) / 56))   # auf ca. 56 px verkleinern
+            small = img.subsample(f, f)
             self.b_images[b["id"]] = (img, small)
             btn.configure(image=small, height=0, width=0)
             btn.configure(width=66)
@@ -1171,7 +1181,7 @@ class App(tk.Tk):
                              "Abstand und Angriffslust daran an.")
             imgs = self.b_images.get(self.brawler_id)
             if imgs:
-                self.sel_img.configure(image=imgs[1], width=0, height=0)
+                self.sel_img.configure(image=imgs[1])
                 self.sel_img.image = imgs[1]
         else:
             self.sel_name.set("Kein Brawler gewählt")
