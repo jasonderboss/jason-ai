@@ -27,7 +27,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -227,7 +227,7 @@ class Adb:
             ports.insert(0, int(self.serial.rsplit(":", 1)[1]))
         except (IndexError, ValueError):
             pass
-        ports += [5555, 5556, 5565, 5575, 5585, 5595, 5554]
+        ports += [6610, 5555, 5556, 5565, 5575, 5585, 5595, 5554]
         seen, out = set(), []
         for pt in ports:
             if pt not in seen:
@@ -390,9 +390,9 @@ class Bot:
             if ok and self.adb.serial != old_serial and self.serial_cb:
                 self.serial_cb(self.adb.serial)
             rep("ADB-Verbindung", ok, self.adb.serial if ok else
-                "Keine Verbindung (Ports probiert: " + ", ".join(map(str, tried[:6])) + "). "
-                "ADB in BlueStacks einschalten: Zahnrad > Erweitert > Android-Debug-Bridge (ADB), "
-                "danach BlueStacks neu starten.")
+                "Keine Verbindung (Ports probiert: " + ", ".join(map(str, tried[:8])) + "). "
+                "In BlueStacks unter Zahnrad > Erweitert steht die Adresse bei ADB "
+                "(z. B. 127.0.0.1:6610). Trage genau diese oben im Feld ADB-Adresse ein.")
             if not ok:
                 self.s["connected"], self.s["ready"] = False, False
                 return False

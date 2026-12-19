@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Update per Knopfdruck eingebaut."
+  "notes": "ADB-Port 6610 (BlueStacks Agent- & ADB-Zugriff) wird jetzt automatisch gefunden."
 }
