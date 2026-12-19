@@ -1,5 +1,5 @@
 {
-  "version": "1.18.0",
+  "version": "1.19.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Aufgeräumte Oberfläche: Gehirn-Tab mit Stufen-Fortschritt und kürzeren Lektionen, Einstellungen ohne doppelte Steuerungswahl, ruhigerer Brawler-Tab."
+  "notes": "Neue Lernanzeige im Gehirn-Tab: Vergleich erste gegen letzte Matches (Siegquote, Schaden-Bilanz, Tode, Note) mit Verlaufsdiagramm."
 }

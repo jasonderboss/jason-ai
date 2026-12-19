@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -2043,7 +2043,7 @@ class Brain:
                 d = json.load(f)
             if isinstance(d, dict) and isinstance(d.get("brawlers"), dict):
                 self.data = {"brawlers": d["brawlers"], "lessons": list(d.get("lessons", []))[-60:],
-                             "total": int(d.get("total", 0))}
+                             "total": int(d.get("total", 0)), "history": list(d.get("history", []))[-400:]}
         except Exception:
             pass
 
@@ -2058,7 +2058,7 @@ class Brain:
             pass
 
     def reset(self):
-        self.data = {"brawlers": {}, "lessons": [], "total": 0}
+        self.data = {"brawlers": {}, "lessons": [], "total": 0, "history": []}
         self.active = None
         self.save()
 
@@ -2170,6 +2170,11 @@ class Brain:
             e["losses"] += 1
         e["scores"] = (e["scores"] + [score])[-60:]
         mem["s"] = (mem["s"] + [score])[-30:]
+        hist = self.data.setdefault("history", [])
+        hist.append(dict(t=int(time.time()), b=name, r=1 if result == "win" else 0 if result == "loss" else None,
+                         s=round(float(score), 3), d=round(float(m.get("dealt", 0)), 3),
+                         k=round(float(m.get("taken", 0)), 3), x=int(m.get("deaths", 0))))
+        self.data["history"] = hist[-400:]
         old_leader = e["leader"]
         if act["kind"] == "cand":
             if len(mem["s"]) >= CAND_BLOCK:
@@ -3757,6 +3762,30 @@ class App(tk.Tk):
             "Nach jedem Match probiert die KI pro Brawler kleine Änderungen aus und behält, was besser "
             "funktioniert. Gespeichert in gehirn.json.")).pack(anchor="w", pady=(4, 0))
 
+        cp = self.card(t, "Lernfortschritt")
+        self.prog_verdict = tk.StringVar(value="Noch keine Matches gespielt.")
+        ttk.Label(cp, textvariable=self.prog_verdict, style="Card.TLabel", wraplength=560, justify="left",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 6))
+        self.prog_tiles = {}
+        tr = ttk.Frame(cp, style="Card.TFrame")
+        tr.pack(fill="x", pady=(0, 8))
+        for i, (k, cap) in enumerate((("win", "Siegquote"), ("eff", "Schaden-Bilanz"), ("deaths", "Tode / Match"),
+                                      ("score", "Gesamtnote"))):
+            tr.columnconfigure(i, weight=1, uniform="pt")
+            f = ttk.Frame(tr, style="Card.TFrame")
+            f.grid(row=0, column=i, sticky="ew")
+            v = tk.StringVar(value="–")
+            lb = ttk.Label(f, textvariable=v, style="Card.TLabel", font=("Segoe UI", 12, "bold"))
+            lb.pack()
+            ttk.Label(f, text=cap, style="TileCap.TLabel").pack()
+            self.prog_tiles[k] = (v, lb)
+        self.prog_canvas = tk.Canvas(cp, height=150, highlightthickness=0, bd=0)
+        self.prog_canvas.pack(fill="x")
+        self.prog_canvas.bind("<Configure>", lambda e: self._draw_progress())
+        self.prog_note = tk.StringVar(value="")
+        ttk.Label(cp, textvariable=self.prog_note, style="CardMuted.TLabel", wraplength=560,
+                  justify="left").pack(anchor="w", pady=(6, 0))
+
         c2 = self.card(t, "Aktueller Brawler")
         g = ttk.Frame(c2, style="Card.TFrame")
         g.pack(fill="x")
@@ -3782,6 +3811,10 @@ class App(tk.Tk):
             self._brain_update()
 
     def _brain_update(self):
+        try:
+            self._progress_update()
+        except Exception:
+            pass
         name = self.brawler_name or "Unbekannt"
         d = BRAIN.data
         e = d["brawlers"].get(name)
@@ -3809,10 +3842,109 @@ class App(tk.Tk):
             self.bv["genes"].set("   ·   ".join(
                 f"{GENES[k][4]} {e['best'][k]:+.2f}" if k in ("aggr", "retreat") else f"{GENES[k][4]} {e['best'][k]:.2f}"
                 for k in GENES))
-        ls = d.get("lessons", [])[-4:][::-1]
+        ls = d.get("lessons", [])[-3:][::-1]
         if ls:
             self.bv["lessons"].set("\n".join(
-                f"• {x['brawler']}: " + (x['text'] if len(x['text']) <= 95 else x['text'][:92] + "…") for x in ls))
+                f"• {x['brawler']}: " + (x['text'] if len(x['text']) <= 80 else x['text'][:77] + "…") for x in ls))
+
+    def _progress_rows(self):
+        h = [x for x in BRAIN.data.get("history", []) if isinstance(x, dict) and "s" in x]
+        if not h:                                    # ältere Daten ohne Verlauf: Noten des erfahrensten Brawlers
+            bs = BRAIN.data.get("brawlers", {})
+            if bs:
+                nm = max(bs, key=lambda k: len(bs[k].get("scores", [])))
+                h = [dict(b=nm, r=None, s=v) for v in bs[nm].get("scores", [])]
+        return h
+
+    @staticmethod
+    def _avg(rows, f):
+        v = [f(x) for x in rows if f(x) is not None]
+        return sum(v) / len(v) if v else None
+
+    def _progress_update(self):
+        h = self._progress_rows()
+        n = len(h)
+        if n < 6:
+            self.prog_verdict.set(f"Noch zu wenig Daten für einen Vergleich ({n} von 6 Matches).")
+            for v, lb in self.prog_tiles.values():
+                v.set("–")
+            self.prog_note.set("Der Vergleich zeigt deine ersten Matches gegen die letzten. "
+                               "Je mehr Matches, desto aussagekräftiger.")
+            return
+        k = max(3, min(10, n // 2))
+        a, b = h[:k], h[-k:]
+        P = self.P
+
+        def eff(x):
+            d, t = x.get("d"), x.get("k")
+            return None if d is None or t is None else d / (d + t + 0.2)
+
+        def row(key, f, fmt, better_high=True):
+            va, vb = self._avg(a, f), self._avg(b, f)
+            v, lb = self.prog_tiles[key]
+            if va is None or vb is None:
+                v.set("–")
+                lb.configure(foreground=P["fg"])
+                return None
+            diff = vb - va
+            good = diff > 0 if better_high else diff < 0
+            same = abs(diff) < (0.02 if key != "deaths" else 0.05)
+            arrow = "→" if same else ("↑" if diff > 0 else "↓")
+            v.set(f"{fmt(va)} {arrow} {fmt(vb)}")
+            lb.configure(foreground=P["fg"] if same else (P["ok"] if good else P["err"]))
+            return 0 if same else (1 if good else -1)
+
+        pct = lambda x: f"{x * 100:.0f} %"
+        r1 = row("win", lambda x: None if x.get("r") is None else float(x["r"]), pct)
+        r2 = row("eff", eff, pct)
+        r3 = row("deaths", lambda x: float(x["x"]) if x.get("x") is not None else None, lambda x: f"{x:.1f}", False)
+        r4 = row("score", lambda x: float(x["s"]), lambda x: f"{x:.2f}")
+        votes = [r for r in (r1, r2, r3, r4) if r is not None]
+        tot = sum(votes)
+        if r4 == 1 or (tot >= 2):
+            msg = "Die KI wird besser."
+        elif r4 == -1 and tot <= -2:
+            msg = "Zuletzt läuft es schlechter als am Anfang - das Gehirn probiert weiter."
+        else:
+            msg = "Bisher ungefähr auf dem Niveau vom Anfang."
+        self.prog_verdict.set(f"{msg}  (erste {k} Matches → letzte {k})")
+        ok = sum(e.get("accepted", 0) for e in BRAIN.data["brawlers"].values())
+        tr = sum(e.get("tries", 0) for e in BRAIN.data["brawlers"].values())
+        self.prog_note.set(f"{n} Matches ausgewertet · {ok} von {tr} Versuchen als Verbesserung übernommen. "
+                           "Linie = Durchschnitt der letzten 5 Matches, Punkte = einzelne Matches.")
+        self._draw_progress()
+
+    def _draw_progress(self):
+        c = getattr(self, "prog_canvas", None)
+        if c is None:
+            return
+        P = self.P
+        c.delete("all")
+        c.configure(bg=P["input"])
+        h = self._progress_rows()
+        W, H = max(200, c.winfo_width()), 150
+        pl, pr, pt, pb = 34, 10, 10, 18
+        for i in range(3):                           # Hilfslinien 0 / 0.5 / 1
+            y = pt + (H - pt - pb) * i / 2
+            c.create_line(pl, y, W - pr, y, fill=P["border"])
+            c.create_text(pl - 6, y, text=f"{1 - i / 2:.1f}", fill=P["muted"], anchor="e", font=("Segoe UI", 8))
+        if len(h) < 2:
+            c.create_text(W / 2, H / 2, text="Noch keine Matches", fill=P["muted"], font=("Segoe UI", 9))
+            return
+        n = len(h)
+        X = lambda i: pl + (W - pl - pr) * i / max(1, n - 1)
+        Y = lambda v: pt + (H - pt - pb) * (1 - max(0.0, min(1.0, v)))
+        for i, x in enumerate(h):
+            r = x.get("r")
+            col = P["ok"] if r == 1 else P["err"] if r == 0 else P["muted"]
+            c.create_oval(X(i) - 2.5, Y(x["s"]) - 2.5, X(i) + 2.5, Y(x["s"]) + 2.5, fill=col, outline="")
+        pts = []
+        for i in range(n):
+            w = h[max(0, i - 4):i + 1]
+            pts += [X(i), Y(sum(q["s"] for q in w) / len(w))]
+        c.create_line(*pts, fill=P["accent"], width=2, smooth=True)
+        c.create_text(pl, H - 4, text="älteste", fill=P["muted"], anchor="sw", font=("Segoe UI", 8))
+        c.create_text(W - pr, H - 4, text="neueste", fill=P["muted"], anchor="se", font=("Segoe UI", 8))
 
     def _brain_tick(self):
         try:
