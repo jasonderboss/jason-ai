@@ -1,5 +1,5 @@
 {
-  "version": "1.31.0",
+  "version": "1.32.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Schnelleres Ausweichen nach Profi-Clips: Seitenwechsel beim Strafen im Schnitt etwa 0,3 bis 0,5 s statt 0,6 s."
+  "notes": "Profi-Beobachter (Live zuschauen und Videos analysieren, die KI übernimmt den Ausweich-Rhythmus von Profis). Einstellungen in Gruppen, Wissen-Tab mit Umschalter."
 }

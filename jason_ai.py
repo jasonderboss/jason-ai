@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.31.0"
+VERSION = "1.32.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -384,6 +384,7 @@ WISSEN_MECHANIK.extend([
         "Je mehr Matches sie spielt, desto weniger probiert sie zufällig aus und desto stärker nutzt sie das, was funktioniert.",
         "Sie setzt sich selbst ein Lernziel: das häufigste Problem der letzten 12 Matches. Sobald es nur noch halb so oft vorkommt, gilt es als erreicht und sie sucht sich das nächste. Bis dahin lenkt das Ziel ihre Versuche.",
         "Sie steuert ihr Lernen selbst: Wird sie besser, hält sie fest, was funktioniert. Bei Stillstand oder Rückschritt probiert sie mutiger neue Einstellungen und Haltungen aus.",
+        "Der Profi-Beobachter misst bei guten Spielern, wie oft sie die Seite wechseln. Sobald genug Messwerte da sind (ab etwa 40 Seitenwechseln), übernimmt die KI diesen Rhythmus beim Ausweichen. Das lässt sich in Wissen, Profi-Beobachter ein- und ausschalten.",
         "Sie lernt nur, solange „KI lernt mit“ in den Einstellungen an ist. Das Gehirn liegt in der Datei gehirn.json neben der App.",
     ]),
 ])
@@ -1796,7 +1797,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
                         k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift",
-                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, trophy_result=True, fast_input=False, aimbot=True)
+                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, trophy_result=True, fast_input=False, aimbot=True, pro_use=True, pro_region=None)
 
 
 def load_settings():
@@ -2663,6 +2664,183 @@ class Tracker:
         return [t for t in self.tracks if t["seen"]]
 
 
+# ----------------------------------------------------------------------------
+# Profi-Beobachter: misst aus Clips oder Live-Streams, wie gute Spieler laufen und ausweichen
+# ----------------------------------------------------------------------------
+PRO_W = 640                  # Breite, auf die der beobachtete Bildausschnitt verkleinert wird
+PRO_MIN_REV = 40             # so viele Seitenwechsel braucht die KI, bevor sie den Profi-Takt übernimmt
+
+
+def pro_bars(img):
+    """Sucht im Bild den grünen (eigenen) und roten (gegnerischen) Lebensbalken. Gibt ((x, y), (x, y)) oder None je Seite
+    zurück, Koordinaten auf PRO_W Breite umgerechnet."""
+    h0, w0 = img.shape[:2]
+    if w0 < 120 or h0 < 60:
+        return None, None
+    if w0 != PRO_W:
+        img = cv2.resize(img, (PRO_W, max(1, int(h0 * PRO_W / float(w0)))), interpolation=cv2.INTER_AREA)
+    hh, ww = img.shape[:2]
+    x0, y0 = int(ww * 0.08), int(hh * 0.13)                  # Ränder weglassen: dort liegen Anzeigen und Knöpfe
+    img = img[y0:int(hh * 0.88), x0:int(ww * 0.92)]
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    res = []
+    for m in (cv2.inRange(hsv, (45, 130, 170), (80, 255, 255)),
+              cv2.bitwise_or(cv2.inRange(hsv, (0, 150, 150), (8, 255, 255)),
+                             cv2.inRange(hsv, (172, 150, 150), (180, 255, 255)))):
+        n, _lab, st, cen = cv2.connectedComponentsWithStats(m)
+        best = None
+        for i in range(1, n):
+            x, y, bw, bh, a = st[i]
+            if bw >= 7 and 2 <= bh <= 10 and bw / float(bh) >= 3.0 and a >= 14:
+                if best is None or a > best[2]:
+                    best = (float(x + bw / 2.0), float(y + bh / 2.0), int(a))
+        res.append(None if best is None else (best[0] + x0, best[1] + y0))
+    return res[0], res[1]
+
+
+def pro_analyze_run(run):
+    """run: Liste (t, gx, gy, rx, ry) über lückenlos erkannte Bilder. Gibt Messwerte zurück oder None.
+    Messwerte: Sekunden, Abstände (Anteil der Bildbreite), Seitenwechsel-Abstände (s), Näherung/Entfernung/Ruhe."""
+    n = len(run)
+    if n < 12:
+        return None
+    a = [list(x) for x in zip(*run)]
+    t = a[0]
+    span = t[-1] - t[0]
+    if span < 0.5:
+        return None
+    fps = (n - 1) / span
+    k = max(3, int(round(0.17 * fps)) | 1)
+
+    def sm(x):
+        pad = k // 2
+        xp = [x[0]] * pad + list(x) + [x[-1]] * pad
+        return [sum(xp[i:i + k]) / k for i in range(len(x))]
+    gx, gy, rx, ry = (sm(a[i]) for i in (1, 2, 3, 4))
+    dx = [r - g for r, g in zip(rx, gx)]
+    dy = [r - g for r, g in zip(ry, gy)]
+    d = [math.hypot(x, y) for x, y in zip(dx, dy)]
+    vt, vr = [], []
+    for i in range(n - 1):
+        dt = t[i + 1] - t[i]
+        if dt <= 0:
+            vt.append(0.0)
+            vr.append(0.0)
+            continue
+        ux, uy = dx[i] / max(d[i], 1.0), dy[i] / max(d[i], 1.0)
+        vdx, vdy = (dx[i + 1] - dx[i]) / dt, (dy[i + 1] - dy[i]) / dt
+        vr.append((vdx * ux + vdy * uy) / PRO_W)
+        vt.append((-vdx * uy + vdy * ux) / PRO_W)
+    ks = max(3, int(round(0.3 * fps)) | 1)
+    pad = ks // 2
+    vp = [vt[0]] * pad + vt + [vt[-1]] * pad
+    vts = [sum(vp[i:i + ks]) / ks for i in range(len(vt))]
+    rev, last, lt = [], 0, None
+    for i, v in enumerate(vts):
+        s = 0 if abs(v) < 0.04 else (1 if v > 0 else -1)
+        if s == 0:
+            continue
+        if last and s != last and lt is not None:
+            rev.append(t[i] - lt)
+        if s != last:
+            lt = t[i]
+        last = s
+    appr = [sum(1 for v in vr if v < -0.03), sum(1 for v in vr if v > 0.03), sum(1 for v in vr if abs(v) <= 0.03)]
+    ds = sorted(x / PRO_W for x in d)
+    return dict(sec=span, dist=ds[len(ds) // 2], rev=[round(x, 3) for x in rev if 0.05 < x < 3.0], appr=appr)
+
+
+class ProStats:
+    """Sammelt Messwerte aus einer Folge von Bildern (live oder aus einer Datei)."""
+
+    def __init__(self):
+        self.run = []
+        self.sec = 0.0
+        self.rev = []
+        self.dist = []
+        self.appr = [0, 0, 0]
+        self.frames = 0
+        self.seen = 0
+        self.bad = 0
+
+    def add(self, t, g, r):
+        self.frames += 1
+        if g and r and math.hypot(r[0] - g[0], r[1] - g[1]) > 0.55 * PRO_W:
+            g = r = None                       # weit weg oder Fehlerkennung (Intro, Menüs): kein Kampfabstand
+        if g and r:
+            self.seen += 1
+            if self.run and t - self.run[-1][0] > 0.35:
+                self.flush()
+            if self.run:
+                lt = self.run[-1]
+                if (math.hypot(g[0] - lt[1], g[1] - lt[2]) > 0.30 * PRO_W
+                        or math.hypot(r[0] - lt[3], r[1] - lt[4]) > 0.30 * PRO_W):
+                    self.bad += 1              # Sprung: meist ein Ausreißer, nur bei Dauer neue Szene
+                    if self.bad > 5:
+                        self.flush()
+                        self.bad = 0
+                    else:
+                        return
+                else:
+                    self.bad = 0
+            self.run.append((t, g[0], g[1], r[0], r[1]))
+            if len(self.run) > 500:
+                self.flush()
+        elif self.run and t - self.run[-1][0] > 0.35:
+            self.flush()
+
+    def flush(self):
+        res = pro_analyze_run(self.run) if self.run else None
+        self.run = []
+        if res:
+            self.sec += res["sec"]
+            self.rev += res["rev"]
+            self.dist.append(res["dist"])
+            self.appr = [x + y for x, y in zip(self.appr, res["appr"])]
+
+    def summary(self):
+        rv = sorted(self.rev)
+        ds = sorted(self.dist)
+        tot = float(sum(self.appr)) or 1.0
+        return dict(sec=self.sec, n_rev=len(rv), rev_med=rv[len(rv) // 2] if rv else None,
+                    dist_med=ds[len(ds) // 2] if ds else None,
+                    appr=[x / tot for x in self.appr], vis=self.seen / float(max(1, self.frames)))
+
+
+def pro_analyze_video(path, stop=None, progress=None, crop_right=0.0):
+    """Wertet eine Videodatei aus (ca. 20 Bilder pro Sekunde). Gibt ProStats zurück."""
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        raise RuntimeError("Video lässt sich nicht öffnen")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    step = max(1, int(round(fps / 20.0)))
+    st = ProStats()
+    i = 0
+    try:
+        while True:
+            if stop is not None and stop():
+                break
+            ok = cap.grab()
+            if not ok:
+                break
+            if i % step == 0:
+                ok, fr = cap.retrieve()
+                if not ok:
+                    break
+                if crop_right > 0:
+                    fr = fr[:, :int(fr.shape[1] * (1.0 - crop_right))]
+                g, r = pro_bars(fr)
+                st.add(i / fps, g, r)
+                if progress and total and (i // step) % 40 == 0:
+                    progress(min(1.0, i / total))
+            i += 1
+    finally:
+        cap.release()
+    st.flush()
+    if progress:
+        progress(1.0)
+    return st
 RESULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
 
 
@@ -2753,6 +2931,8 @@ class Brain:
                              "seeded": d.get("seeded") if isinstance(d.get("seeded"), dict) else {}}
                 if isinstance(d.get("goal"), dict) and d["goal"].get("kind"):
                     self.data["goal"] = d["goal"]
+                if isinstance(d.get("pro"), dict):
+                    self.data["pro"] = d["pro"]
                 if isinstance(d.get("goals_done"), int):
                     self.data["goals_done"] = d["goals_done"]
         except Exception:
@@ -3047,6 +3227,30 @@ class Brain:
         self.save()
         return out
 
+    def pro_add(self, st):
+        """Übernimmt Messwerte des Profi-Beobachters ins Gedächtnis."""
+        sm = st.summary()
+        if sm["sec"] < 1.0:
+            return
+        with self.mlock:
+            d = self.data.setdefault("pro", dict(sec=0.0, rev=[], dist=[], appr=[0, 0, 0], runs=0))
+            d["sec"] = round(float(d.get("sec", 0.0)) + sm["sec"], 1)
+            d["rev"] = (list(d.get("rev", [])) + [round(x, 3) for x in st.rev])[-500:]
+            d["dist"] = (list(d.get("dist", [])) + [round(x, 3) for x in st.dist])[-200:]
+            d["appr"] = [int(x) + int(y) for x, y in zip(d.get("appr", [0, 0, 0]), st.appr)]
+            d["runs"] = int(d.get("runs", 0)) + 1
+        self.save()
+
+    def pro_tempo(self):
+        """Typische Dauer zwischen zwei Seitenwechseln bei den beobachteten Profis (Sekunden), sonst None."""
+        d = self.data.get("pro")
+        if not d:
+            return None
+        rv = sorted(d.get("rev", []))
+        if len(rv) < PRO_MIN_REV:
+            return None
+        return max(0.2, min(0.9, rv[len(rv) // 2] * 1.15))
+
     def meta(self):
         """Wie läuft das Lernen gerade insgesamt? Bei Stillstand oder Rückschritt probiert die KI mutiger,
         wenn es besser wird, hält sie fest, was funktioniert."""
@@ -3303,6 +3507,7 @@ class Bot:
         self.brain = BRAIN
         self.learn = True
         self.aimbot = True
+        self.pro_use = True
         self.genes = default_genes()
         self._m = self._new_metrics()
         self._prev_hp = None
@@ -4175,7 +4380,13 @@ class Bot:
                     sd = 1 if pa < pb else -1
             except Exception:
                 pass
-            self._strafe = (sd, now + random.triangular(0.18, 0.85, 0.35) * g["strafe"])
+            pt_ = None
+            try:
+                pt_ = self.brain.pro_tempo() if self.pro_use else None
+            except Exception:
+                pass
+            m_ = pt_ or 0.35
+            self._strafe = (sd, now + random.triangular(0.5 * m_, 2.4 * m_, m_) * g["strafe"])
         side = self._strafe[0]
         if self._retreating:
             if dist > want * 2.0:
@@ -4395,6 +4606,9 @@ class App(tk.Tk):
         self.trophy_result = tk.BooleanVar(value=bool(self.cfg.get("trophy_result", True)))
         self.fast_input = tk.BooleanVar(value=bool(self.cfg.get("fast_input", False)))
         self.aimbot = tk.BooleanVar(value=bool(self.cfg.get("aimbot", True)))
+        self.pro_use = tk.BooleanVar(value=bool(self.cfg.get("pro_use", True)))
+        self.pro_region = self.cfg.get("pro_region") if isinstance(self.cfg.get("pro_region"), list) and len(self.cfg.get("pro_region")) == 4 else None
+        self.pro_live = False
         self._tbase = {}                 # Trophäen-Stand pro Brawler vor dem Match
         self._tpending = 0               # Anzahl laufender Ergebnis-Abfragen
         self._tnote = False
@@ -4913,9 +5127,223 @@ class App(tk.Tk):
         ttk.Button(t, text="Gehirn zurücksetzen (alles Gelernte löschen)",
                    command=self.reset_brain).pack(fill="x", pady=(2, 0))
 
+    # ---- Profi-Beobachter (Oberfläche) --------------------------------------------
+    def _seg_switch(self, parent, items):
+        """Umschalter mit Knöpfen. items: Liste (Beschriftung, Rahmen). Zeigt immer nur einen Rahmen."""
+        bar = ttk.Frame(parent)
+        bar.pack(fill="x", pady=(0, 8))
+        btns = {}
+
+        def show(i):
+            for j, (_lab, fr) in enumerate(items):
+                fr.pack_forget()
+                btns[j].configure(style="Seg.TButton")
+            items[i][1].pack(fill="both", expand=True)
+            btns[i].configure(style="SegOn.TButton")
+        for i, (lab, _fr) in enumerate(items):
+            b = ttk.Button(bar, text=lab, style="Seg.TButton", command=lambda i=i: show(i))
+            b.pack(side="left", fill="x", expand=True, padx=(0 if i == 0 else 4, 0))
+            btns[i] = b
+        show(0)
+        return show
+
+    def _build_pro_panel(self, f):
+        c = self.card(f, "Profi-Beobachter")
+        ttk.Label(c, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Die KI schaut zu, wie gute Spieler laufen und ausweichen, und übernimmt ihren Rhythmus. Öffne einen Stream "
+            "(zum Beispiel auf Twitch) oder ein Video und lass das Spielfeld mit den Lebensbalken sichtbar.")).pack(anchor="w", pady=(0, 8))
+        tiles = ttk.Frame(c, style="Card.TFrame")
+        tiles.pack(fill="x", pady=(0, 6))
+        self.pro_vars = {}
+        for i, (k, cap) in enumerate((("min", "Beobachtet"), ("rev", "Seitenwechsel"), ("tempo", "Profi-Takt"), ("dist", "Abstand"))):
+            tiles.columnconfigure(i, weight=1, uniform="pt")
+            fr = ttk.Frame(tiles, style="Card.TFrame")
+            fr.grid(row=0, column=i, sticky="nsew")
+            self.pro_vars[k] = tk.StringVar(value="–")
+            ttk.Label(fr, textvariable=self.pro_vars[k], style="Tile.TLabel").pack()
+            ttk.Label(fr, text=cap, style="TileCap.TLabel").pack()
+        self.pro_status = tk.StringVar(value="")
+        ttk.Label(c, textvariable=self.pro_status, style="Card.TLabel", wraplength=560, justify="left").pack(anchor="w", pady=(6, 6))
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x")
+        self.btn_pro_live = ttk.Button(row, text="Live zuschauen starten", style="Accent.TButton", command=self.pro_live_toggle)
+        self.btn_pro_live.pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Bereich wählen …", command=self.pro_pick_region).pack(side="left", padx=(6, 0))
+        row2 = ttk.Frame(c, style="Card.TFrame")
+        row2.pack(fill="x", pady=(6, 0))
+        ttk.Button(row2, text="Video-Datei analysieren …", command=self.pro_clip).pack(side="left", fill="x", expand=True)
+        self.pro_prog = ttk.Progressbar(c, mode="determinate", maximum=1.0)
+        self.pro_prog.pack(fill="x", pady=(8, 0))
+        ttk.Checkbutton(c, text="Die KI nutzt die Profi-Werte beim Ausweichen", variable=self.pro_use,
+                        style="Card.TCheckbutton", command=self._pro_use_changed).pack(anchor="w", pady=(10, 0))
+        c2 = self.card(f, "So geht es am besten")
+        for line in ("1. Stream oder Video im Vollbild oder in einem großen Fenster öffnen, Brawl Stars im Bild.",
+                     "2. „Bereich wählen“ und das Spielfeld (ohne Kamera und Chat) mit der Maus aufziehen.",
+                     "3. „Live zuschauen“ starten. Je länger, desto genauer, ab etwa 40 Seitenwechseln wirkt es.",
+                     "4. Am besten Duelle und Kämpfe. In ruhigen Phasen oder ohne Lebensbalken wird nichts gemessen."):
+            ttk.Label(c2, text=line, style="CardMuted.TLabel", wraplength=560, justify="left").pack(anchor="w", pady=1)
+        self._pro_refresh()
+
+    def _pro_use_changed(self):
+        self._save()
+        self._sync_bot()
+
+    def _pro_refresh(self):
+        d = BRAIN.data.get("pro") or {}
+        live = getattr(self, "pro_live_stats", None)
+        sec = float(d.get("sec", 0.0)) + (live.sec if live else 0.0)
+        n = len(d.get("rev", [])) + (len(live.rev) if live else 0)
+        tp = BRAIN.pro_tempo()
+        ds = sorted(d.get("dist", []))
+        self.pro_vars["min"].set(f"{sec / 60:.1f} min" if sec else "–")
+        self.pro_vars["rev"].set(str(n) if n else "–")
+        self.pro_vars["tempo"].set(f"{tp:.2f} s" if tp else "–")
+        self.pro_vars["dist"].set(f"{ds[len(ds) // 2] * 100:.0f} %" if ds else "–")
+        if getattr(self, "pro_live", False):
+            self.pro_status.set("● Live: beobachte den gewählten Bereich" + (" · Spieler und Gegner erkannt" if getattr(self, "pro_seen_now", False) else " · noch kein Duell erkannt"))
+        elif tp:
+            self.pro_status.set(f"Profi-Takt aktiv: Seitenwechsel etwa alle {tp:.2f} Sekunden.")
+        else:
+            self.pro_status.set(f"Noch zu wenig Daten: {n} von {PRO_MIN_REV} Seitenwechseln gemessen.")
+
+    def pro_live_toggle(self):
+        if getattr(self, "pro_live", False):
+            self.pro_live = False
+            self.btn_pro_live.configure(text="Live zuschauen starten")
+            return
+        if not ensure_mss(self.log):
+            return
+        self.pro_live = True
+        self.btn_pro_live.configure(text="Zuschauen beenden")
+        self.log("Profi-Beobachter: Live-Zuschauen gestartet")
+        threading.Thread(target=self._pro_live_run, daemon=True).start()
+        self._pro_tick()
+
+    def _pro_tick(self):
+        self._pro_refresh()
+        if getattr(self, "pro_live", False):
+            self.after(1000, self._pro_tick)
+
+    def _pro_grab_default(self):
+        import mss
+        sct = mss.mss()
+        reg = self.pro_region
+        mon = dict(left=reg[0], top=reg[1], width=reg[2], height=reg[3]) if reg else sct.monitors[1]
+
+        def grab():
+            return np.array(sct.grab(mon))[:, :, :3]
+        return grab
+
+    def _pro_live_run(self):
+        try:
+            grab = self._pro_grab_default() if getattr(self, "_pro_grab", None) is None else self._pro_grab()
+            st = ProStats()
+            self.pro_live_stats = st
+            t0 = time.time()
+            last_save = t0
+            while self.pro_live:
+                t = time.time()
+                img = grab()
+                if img is None:
+                    break
+                g, r = pro_bars(img)
+                st.add(t - t0, g, r)
+                self.pro_seen_now = bool(g and r)
+                if t - last_save > 30:
+                    last_save = t
+                    st.flush()
+                    BRAIN.pro_add(st)
+                    st = ProStats()
+                    self.pro_live_stats = st
+                    t0 = t
+                dt = time.time() - t
+                time.sleep(max(0.0, 1.0 / 15.0 - dt))
+            st.flush()
+            BRAIN.pro_add(st)
+        except Exception as e:
+            self.log(f"✗ Profi-Beobachter: {e}")
+        finally:
+            self.pro_live = False
+            self.pro_live_stats = None
+            self.after(0, lambda: (self.btn_pro_live.configure(text="Live zuschauen starten"), self._pro_refresh()))
+            self.log("Profi-Beobachter: Live-Zuschauen beendet")
+
+    def pro_pick_region(self):
+        if not ensure_mss(self.log):
+            return
+        try:
+            import mss
+            mw = mss.mss().monitors[1]["width"]
+        except Exception as e:
+            messagebox.showerror("Bereich wählen", str(e))
+            return
+        top = tk.Toplevel(self)
+        top.attributes("-fullscreen", True)
+        try:
+            top.attributes("-alpha", 0.3)
+            top.attributes("-topmost", True)
+        except Exception:
+            pass
+        top.configure(bg="black")
+        cv = tk.Canvas(top, bg="black", highlightthickness=0, cursor="crosshair")
+        cv.pack(fill="both", expand=True)
+        cv.create_text(top.winfo_screenwidth() // 2, 60, fill="white", font=("Segoe UI", 18, "bold"),
+                       text="Spielfeld mit der Maus aufziehen · Esc bricht ab")
+        st = {}
+
+        def down(e):
+            st["x"], st["y"] = e.x_root, e.y_root
+            st["id"] = cv.create_rectangle(e.x, e.y, e.x, e.y, outline="#6c5ce7", width=3)
+
+        def drag(e):
+            if "id" in st:
+                cv.coords(st["id"], st["x"] - top.winfo_rootx(), st["y"] - top.winfo_rooty(), e.x, e.y)
+
+        def up(e):
+            if "x" not in st:
+                return
+            x0, x1 = sorted((st["x"], e.x_root))
+            y0, y1 = sorted((st["y"], e.y_root))
+            top.destroy()
+            if x1 - x0 < 120 or y1 - y0 < 80:
+                self.log("Bereich zu klein - nichts geändert")
+                return
+            k = mw / float(self.winfo_screenwidth() or mw)
+            self.pro_region = [int(x0 * k), int(y0 * k), int((x1 - x0) * k), int((y1 - y0) * k)]
+            self._save()
+            self.log(f"Profi-Beobachter: Bereich {self.pro_region[2]}x{self.pro_region[3]} gewählt")
+        cv.bind("<ButtonPress-1>", down)
+        cv.bind("<B1-Motion>", drag)
+        cv.bind("<ButtonRelease-1>", up)
+        top.bind("<Escape>", lambda e: top.destroy())
+        top.focus_force()
+
+    def pro_clip(self):
+        path = filedialog.askopenfilename(title="Video wählen", filetypes=[("Video", "*.mp4 *.mov *.mkv *.avi *.webm"), ("Alle", "*.*")])
+        if not path:
+            return
+        self.pro_prog.configure(value=0)
+        self.pro_status.set("Analysiere das Video …")
+
+        def work():
+            try:
+                st = pro_analyze_video(path, progress=lambda p: self.after(0, lambda: self.pro_prog.configure(value=p)))
+                sm = st.summary()
+                BRAIN.pro_add(st)
+                msg = (f"Video fertig: {sm['sec']:.0f} s Kampf erkannt, {sm['n_rev']} Seitenwechsel"
+                       + (f", Median {sm['rev_med']:.2f} s" if sm["rev_med"] else ""))
+                self.log("✓ " + msg)
+            except Exception as e:
+                self.log(f"✗ Video-Analyse fehlgeschlagen: {e}")
+            self.after(0, self._pro_refresh)
+        threading.Thread(target=work, daemon=True).start()
+
     def _build_wissen_tab(self):
         t = self._page("Wissen")
-        c = self.card(t, pady=(0, 8))
+        fw, fp = ttk.Frame(t), ttk.Frame(t)
+        self._build_pro_panel(fp)
+        self._seg_switch(t, [("Nachschlagen", fw), ("Profi-Beobachter", fp)])
+        c = self.card(fw, pady=(0, 8))
         self.wissen_head = tk.StringVar(value="")
         ttk.Label(c, textvariable=self.wissen_head, style="Card.TLabel", font=("Segoe UI", 10, "bold"),
                   wraplength=560, justify="left").pack(anchor="w")
@@ -4930,7 +5358,7 @@ class App(tk.Tk):
         e.pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="Alle zeigen", command=lambda: self.wissen_q.set("")).pack(side="left", padx=(8, 0))
         self.wissen_q.trace_add("write", lambda *a: self.after_idle(self._wissen_render))
-        box = ttk.Frame(t, style="Card.TFrame", padding=2)
+        box = ttk.Frame(fw, style="Card.TFrame", padding=2)
         box.pack(fill="both", expand=True)
         sb = ttk.Scrollbar(box, orient="vertical")
         self.wtext = tk.Text(box, wrap="word", relief="flat", borderwidth=0, padx=12, pady=6, highlightthickness=0,
@@ -5140,19 +5568,21 @@ class App(tk.Tk):
 
     def _build_settings_tab(self):
         t = self._page("Einstellungen")
-        ca = self.card(t, "Zielen")
+        fv, fs, ff = ttk.Frame(t), ttk.Frame(t), ttk.Frame(t)
+        self._seg_switch(t, [("Verhalten", fv), ("Steuerung", fs), ("Fehlersuche", ff)])
+        ca = self.card(fv, "Zielen")
         ttk.Checkbutton(ca, text="Aimbot-Zielen: bestes Schussziel wählen, Bewegung genauer vorhersagen", variable=self.aimbot,
                         style="Card.TCheckbutton", command=self._save).pack(anchor="w")
         ttk.Label(ca, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
             "Wählt unter allen Gegnern in Reichweite den, der am besten zu treffen ist (verletzt, nah, läuft gleichmäßig), "
             "schätzt die Laufrichtung aus mehreren Bildern und schießt etwas schneller nacheinander. Gilt ab dem nächsten Start.")).pack(anchor="w", pady=(4, 0))
-        cf = self.card(t, "Eingabe-Tempo")
+        cf = self.card(fv, "Eingabe-Tempo")
         ttk.Checkbutton(cf, text="Schnell-Modus: kürzere Pausen bei Schüssen und Fähigkeiten", variable=self.fast_input,
                         style="Card.TCheckbutton", command=self._save).pack(anchor="w")
         ttk.Label(cf, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
             "Halbiert die Wartezeit zwischen Mausbewegung und Tastendruck. Die KI zielt und schießt schneller. "
             "Wenn BlueStacks Schüsse verschluckt, wieder ausschalten. Gilt ab dem nächsten Start.")).pack(anchor="w", pady=(4, 0))
-        cs = self.card(t, "Siegerkennung")
+        cs = self.card(fv, "Siegerkennung")
         ttk.Checkbutton(cs, text="Sieg oder Niederlage nach Trophäen entscheiden", variable=self.trophy_result,
                         style="Card.TCheckbutton", command=self._save).pack(anchor="w")
         ttk.Label(cs, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
@@ -5160,7 +5590,7 @@ class App(tk.Tk):
             "deinen Stand beim Supercell-Server ab (bis zu 80 Sekunden nach dem Match). Braucht API-Schlüssel "
             "und Spielertag aus „Trophäen laden“ im Brawler-Tab.")).pack(anchor="w", pady=(4, 0))
 
-        c2 = self.card(t, "Tastenbelegung")
+        c2 = self.card(fs, "Tastenbelegung")
         g = ttk.Frame(c2, style="Card.TFrame")
         g.pack(fill="x")
         names = [("k_up", "Hoch"), ("k_left", "Links"), ("k_down", "Runter"), ("k_right", "Rechts"),
@@ -5175,7 +5605,7 @@ class App(tk.Tk):
             "Muss zur BlueStacks-Steuerung passen. Gezielt wird mit der Maus. Angriff leer = linke Maustaste."
             )).pack(anchor="w", pady=(6, 0))
 
-        c4 = self.card(t, "Fehlersuche")
+        c4 = self.card(ff, "Fehlersuche")
         ttk.Checkbutton(c4, text="Bei Fehlern Bildfolgen aufnehmen (besiegt, viel Schaden, festgefahren)",
                         variable=self.record, style="Card.TCheckbutton",
                         command=lambda: self._sync_bot()).pack(anchor="w")
@@ -5185,7 +5615,7 @@ class App(tk.Tk):
         ttk.Button(c4, text="Fehler-Paket erstellen (ZIP)", style="Accent.TButton",
                    command=self.error_package).pack(fill="x")
 
-        c3 = self.card(t, "BlueStacks-Fenster")
+        c3 = self.card(fs, "BlueStacks-Fenster")
         ttk.Label(c3, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
             "Ränder abschneiden (Pixel). „Fenster testen“ speichert fenster_test.png.")).pack(anchor="w", pady=(0, 6))
         row = ttk.Frame(c3, style="Card.TFrame")
@@ -5356,6 +5786,7 @@ class App(tk.Tk):
         INPUT_SCALE = 0.5 if self.fast_input.get() else 1.0
         b.learn = self.learn.get()
         b.aimbot = self.aimbot.get()
+        b.pro_use = self.pro_use.get()
         b.record = self.record.get()
         b.rec.enabled = b.record
 
@@ -6399,7 +6830,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(), aimbot=self.aimbot.get(),
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(), aimbot=self.aimbot.get(), pro_use=self.pro_use.get(), pro_region=self.pro_region,
                            crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
