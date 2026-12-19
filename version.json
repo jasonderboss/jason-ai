@@ -1,5 +1,5 @@
 {
-  "version": "1.43.0",
+  "version": "1.44.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Geschossen ausweichen: Die KI erkennt fliegende Geschosse, rechnet die Flugbahn aus und geht rechtzeitig zur Seite. Schalter in Einstellungen → Verhalten → Ausweichen."
+  "notes": "Der Bot wechselt den Spielmodus nie mehr selbst. Er spielt den Modus, der im Spiel ausgewählt ist. Das Feld heißt jetzt Spielstil."
 }

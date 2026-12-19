@@ -30,7 +30,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.43.0"
+VERSION = "1.44.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -4563,22 +4563,9 @@ class Bot:
                 rep("Match läuft bereits", True, "Der Bot übernimmt direkt")
             elif state == "menu":
                 rep("Lobby erkannt", True)
-                if self.mode != DEFAULT_MODE and MODES[self.mode].get("tap") is None:
-                    rep(f"Modus {self.mode}", True,
-                        "Bitte den Modus selbst im Spiel auswählen (inkl. Brawler-Wahl/Bann). Der Bot startet danach")
-                elif self.mode != DEFAULT_MODE:
-                    p = MODES[self.mode]
-                    self.adb.tap(*self.pt(MODE_BUTTON, (w, h)))
-                    time.sleep(1.5)
-                    self.adb.tap(*self.pt(p["tap"], (w, h)))
-                    rep(f"Modus gewählt: {self.mode}", True,
-                        "Position ist geschätzt - bitte im Spiel kurz prüfen")
-                    for _ in range(4):
-                        time.sleep(1)
-                        img = self.adb.screenshot()
-                        state, btn = self.get_state(img) if img is not None else ("other", None)
-                        if state == "menu":
-                            break
+                if self.mode != DEFAULT_MODE:                  # der Bot wechselt den Modus im Spiel nie selbst
+                    rep(f"Spielstil: {self.mode}", True,
+                        "Der Bot wechselt den Modus nicht. Er spielt den Modus, der im Spiel gerade ausgewählt ist")
                 if state == "menu":
                     self.adb.tap(btn[0], btn[1])
                     detail = "Suche nach Match ..."
@@ -5483,7 +5470,7 @@ class App(tk.Tk):
         g = ttk.Frame(c2, style="Card.TFrame")
         g.pack(fill="x")
         g.columnconfigure(1, weight=1)
-        ttk.Label(g, text="Modus", style="Card.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 16), pady=4)
+        ttk.Label(g, text="Spielstil", style="Card.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 16), pady=4)
         cb = ttk.Combobox(g, textvariable=self.mode_var, values=list(MODES), state="readonly")
         cb.grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
         cb.bind("<<ComboboxSelected>>", lambda e: self.on_mode())
