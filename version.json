@@ -1,5 +1,5 @@
 {
-  "version": "1.39.0",
+  "version": "1.40.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Nur noch Start und Stop. F8 startet (Bereit machen und Losspielen in einem), F9 stoppt. Bereit machen und Pause sind weg."
+  "notes": "Würfel in der rechten unteren Ecke werden erkannt. Wenn BlueStacks nicht vorne ist, holt der Bot es zurück. Wenn die Tasten nicht ankommen, sendet er sie neu und schreibt es ins Protokoll."
 }

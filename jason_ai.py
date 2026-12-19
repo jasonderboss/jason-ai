@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.39.0"
+VERSION = "1.40.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -2094,7 +2094,8 @@ def find_cubes(img):
     hsv = cv2.cvtColor(sm, cv2.COLOR_BGR2HSV)
     m = cv2.inRange(hsv, (138, 170, 228), (154, 255, 255))
     sh, sw = m.shape
-    m[int(sh * 0.52):, int(sw * 0.60):] = 0          # Buttons rechts unten
+    for fx, fy in (ATTACK, SUPER, GADGET, (0.86, 0.90)):    # nur die Knöpfe selbst, nicht die ganze Ecke
+        cv2.circle(m, (int(fx * sw), int(fy * sh)), int(0.055 * sw), 0, -1)
     m[:int(sh * 0.20), :int(sw * 0.30)] = 0          # Anzeige oben links
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     m = cv2.dilate(m, np.ones((3, 3), np.uint8))
@@ -2344,6 +2345,16 @@ class Win32:
     def root_of(self, hwnd):
         return int(self.u.GetAncestor(hwnd, 2) or hwnd)
 
+    def fg_is_ours(self):
+        """Steht gerade ein Fenster dieses Programms (zum Beispiel Jason AI selbst) im Vordergrund?"""
+        try:
+            import ctypes
+            pid = ctypes.c_ulong(0)
+            self.u.GetWindowThreadProcessId(self.u.GetForegroundWindow(), ctypes.byref(pid))
+            return int(pid.value) == os.getpid()
+        except Exception:
+            return False
+
     def focus(self, hwnd):
         if self.u.IsIconic(hwnd):
             self.u.ShowWindow(hwnd, 9)
@@ -2463,6 +2474,12 @@ class WinBackend:
     def has_focus(self):
         return bool(self.hwnd) and self.api.foreground_root() == self.api.root_of(self.hwnd)
 
+    def fg_is_ours(self):
+        try:
+            return self.api.fg_is_ours()
+        except Exception:
+            return False
+
     # ---- gleiche Schnittstelle wie Adb ----------------------------------------------
     def connect(self):
         self.find()
@@ -2537,6 +2554,10 @@ class WinBackend:
         if uy > 0.38:
             want.add(parse_key(k["k_down"]))
         want.discard(0)
+        now_ = time.time()
+        if want and want == (self.pressed & self._move_vks()) and now_ - getattr(self, "_resend_t", 0.0) > 1.2:
+            self._resend_t = now_                       # kurz loslassen und neu drücken: Taste kommt sicher an
+            self._set_keys(self.pressed - want)
         self._set_keys(want | (self.pressed - self._move_vks()))
 
     def _move_vks(self):
@@ -3574,6 +3595,10 @@ class Bot:
         self._leave_n = 0
         self._last_leave = 0.0
         self._last_post = 0.0
+        self._nofocus_t = None
+        self._nofocus_logged = False
+        self._blk_ev = []
+        self._last_recover = 0.0
         self.pro_use = True
         self.genes = default_genes()
         self._m = self._new_metrics()
@@ -4071,6 +4096,16 @@ class Bot:
             self._walls = [x for x in self._walls if now - x[2] < 90][-40:]
             self.s["action"] = "Wand voraus - gleite seitlich"
             self._clip("festgefahren")
+            self._blk_ev = [t_ for t_ in self._blk_ev if now - t_ < 8.0] + [now]
+            if self.direct and len(self._blk_ev) >= 3 and now - self._last_recover > 10.0:
+                self._last_recover = now
+                self._blk_ev = []
+                self.log("Bewegung kommt kaum an - sende die Tasten neu und hole BlueStacks nach vorn")
+                try:
+                    self.adb.release_all()
+                    self.adb.focus()
+                except Exception:
+                    pass
 
     def _clip(self, reason, extra=None):
         if not self.record:
@@ -4216,9 +4251,23 @@ class Bot:
                     return
                 if self.adb.hwnd and not self.adb.has_focus():
                     self.adb.release_all()
+                    now_ = time.time()
+                    if self._nofocus_t is None:
+                        self._nofocus_t = now_
+                        self._nofocus_logged = False
+                    if now_ - self._nofocus_t > 1.0:
+                        if self.adb.fg_is_ours():            # Jason AI selbst ist vorne (zum Beispiel nach Klick auf Start)
+                            self.adb.focus()
+                            if not self._nofocus_logged:
+                                self._nofocus_logged = True
+                                self.log("BlueStacks war nicht vorne - hole es nach vorn")
+                        elif not self._nofocus_logged:
+                            self._nofocus_logged = True
+                            self.log("Eingaben pausiert: ein anderes Programm ist im Vordergrund. Klick auf BlueStacks.")
                     self.s["action"] = "BlueStacks nicht im Vordergrund - Eingaben pausiert"
                     time.sleep(0.4)
                     return
+                self._nofocus_t = None
             self._step_inner()
             if self._in_match and self.record and self._last_img is not None:
                 self.rec.enabled = True
