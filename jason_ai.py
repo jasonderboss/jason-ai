@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.32.0"
+VERSION = "1.33.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -2151,6 +2151,36 @@ def find_yellow_button(img):
 
 
 
+def find_leave_button(img):
+    """Sucht den weiß umrandeten „Verlassen“-Knopf unten in der Mitte (erscheint nach „Besiegt“).
+    Erkennt den weißen Rahmen mit Text (Füllung egal, leicht gedreht ist ok). Gibt (x_mitte, y_mitte) oder None."""
+    h, w = img.shape[:2]
+    x0, x1, y0, y1 = int(0.34 * w), int(0.66 * w), int(0.70 * h), int(0.98 * h)
+    roi = img[y0:y1, x0:x1]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    m = cv2.inRange(hsv, (0, 0, 175), (180, 90, 255))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best = None
+    for c in cnts:
+        (cx, cy), (rw, rh), _ang = cv2.minAreaRect(c)
+        bw, bh = max(rw, rh), min(rw, rh)
+        if bh < 1 or not (0.05 * w <= bw <= 0.20 * w and 0.04 * h <= bh <= 0.14 * h and 1.3 <= bw / bh <= 5.0):
+            continue
+        hull = cv2.convexHull(c)
+        if cv2.contourArea(hull) < 0.80 * bw * bh:       # Umriss muss ein gefülltes Rechteck ergeben (kleine Lücken sind ok)
+            continue
+        fill = np.zeros(m.shape, np.uint8)
+        cv2.drawContours(fill, [hull], -1, 255, -1)
+        inside = float((m[fill > 0] > 0).mean())          # Rahmen plus Text: nicht leer, nicht ganz weiß
+        if not (0.04 <= inside <= 0.55):
+            continue
+        score = bw * bh
+        if best is None or score > best[0]:
+            best = (score, x0 + cx, y0 + cy)
+    return (best[1], best[2]) if best else None
+
+
 # ----------------------------------------------------------------------------
 # Windows-Direktsteuerung: Bild direkt vom BlueStacks-Fenster, Eingabe per Tastatur und Maus
 # ----------------------------------------------------------------------------
@@ -3507,6 +3537,8 @@ class Bot:
         self.brain = BRAIN
         self.learn = True
         self.aimbot = True
+        self._leave_n = 0
+        self._last_leave = 0.0
         self.pro_use = True
         self.genes = default_genes()
         self._m = self._new_metrics()
@@ -4195,6 +4227,17 @@ class Bot:
                 self._vote(img)
             self.s["state"] = "Suche/Laden"
             self.s["enemies"] = 0
+            if self._match_first is not None and now - self._last_match_frame < 120:
+                lv = find_leave_button(img)
+                self._leave_n = (self._leave_n + 1) if lv else 0
+                if lv and self._leave_n >= 2 and now - self._last_leave > 3.0:
+                    self.adb.tap(lv[0], lv[1])
+                    self._last_leave = now
+                    self._leave_n = 0
+                    self.s["action"] = "Besiegt - drücke Verlassen"
+                    self.log("Besiegt: „Verlassen“ gedrückt, nächstes Match folgt")
+                    time.sleep(0.6)
+                    return
             if self._other_since is None:
                 self._other_since = now
             idle = now - self._other_since

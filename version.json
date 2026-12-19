@@ -1,5 +1,5 @@
 {
-  "version": "1.32.0",
+  "version": "1.33.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Profi-Beobachter (Live zuschauen und Videos analysieren, die KI übernimmt den Ausweich-Rhythmus von Profis). Einstellungen in Gruppen, Wissen-Tab mit Umschalter."
+  "notes": "Nach „Besiegt“ drückt der Bot automatisch auf „Verlassen“ und startet so direkt das nächste Match."
 }
