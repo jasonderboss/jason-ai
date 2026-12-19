@@ -1,5 +1,5 @@
 {
-  "version": "1.41.0",
+  "version": "1.42.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Gegner-Stil: Die KI erkennt, ob ein Gegner Nahkämpfer, Mittelstrecke oder Fernkämpfer ist, und lernt pro Stil, wie sie ihn kontert."
+  "notes": "Gegner-Bilder sammeln: kleine Ausschnitte der Figuren plus Brawler-Liste aus dem Kampfprotokoll, als Grundlage für die echte Brawler-Erkennung. ZIP-Knopf in Einstellungen → Fehlersuche."
 }

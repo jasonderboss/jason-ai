@@ -14,6 +14,7 @@ import collections
 import json
 import math
 import os
+import calendar
 import random
 import re
 import shutil
@@ -29,7 +30,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.41.0"
+VERSION = "1.42.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1797,7 +1798,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
                         k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift",
-                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, trophy_result=True, fast_input=False, aimbot=True, pro_use=True, pro_region=None)
+                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, collect=True, trophy_result=True, fast_input=False, aimbot=True, pro_use=True, pro_region=None)
 
 
 def load_settings():
@@ -3583,6 +3584,132 @@ class Recorder:
             return None
 
 
+GEGNER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gegner_daten")
+
+
+class EnemySampler:
+    """Sammelt kleine Bilder von Gegnern (und der eigenen Figur) für die Brawler-Erkennung.
+    Pro Match ein Ordner mit JPG-Ausschnitten und info.json. Keine Spielernamen, nur Bilder der Figuren."""
+    PER_TRACK, PER_MATCH, EVERY, KEEP = 6, 60, 1.2, 40
+
+    def __init__(self):
+        self.dir = None
+        self.info = {}
+        self.per = {}
+        self.last = {}
+        self.n = 0
+        self.me_n = 0
+        self.me_last = 0.0
+
+    def start(self, mode, brawler):
+        self.dir = os.path.join(GEGNER_DIR, time.strftime("%Y%m%d_%H%M%S"))
+        self.info = dict(modus=mode, ich=brawler or "", start=time.time(), spuren={}, ergebnis="")
+        self.per, self.last, self.n, self.me_n, self.me_last = {}, {}, 0, 0, 0.0
+
+    def _save(self, img, cx, cy, half_w, top, bottom, name):
+        h, w = img.shape[:2]
+        x0, x1 = int(max(0, cx - half_w)), int(min(w, cx + half_w))
+        y0, y1 = int(max(0, cy - top)), int(min(h, cy + bottom))
+        if x1 - x0 < 40 or y1 - y0 < 40:
+            return False
+        ok, buf = cv2.imencode(".jpg", img[y0:y1, x0:x1], [cv2.IMWRITE_JPEG_QUALITY, 90])
+        if not ok:
+            return False
+        os.makedirs(self.dir, exist_ok=True)
+        with open(os.path.join(self.dir, name), "wb") as f:
+            f.write(buf.tobytes())
+        return True
+
+    def add_enemy(self, img, tr, mx, my, now, w):
+        if self.dir is None or self.n >= self.PER_MATCH:
+            return
+        tid = tr["id"]
+        if tr.get("static") or tr["age"] < 3 or self.per.get(tid, 0) >= self.PER_TRACK or now - self.last.get(tid, -9) < self.EVERY:
+            return
+        bw = max(40.0, float(tr.get("maxw", 100.0)))
+        cx, cy = mx + tr["pos"][0], my + tr["pos"][1]                 # Mitte der Figur im Bild
+        off = 70 * (w / 1920.0)
+        k = self.per.get(tid, 0)
+        if self._save(img, cx, cy, 0.78 * bw, off + 0.1 * bw, 0.95 * bw, f"g{tid:03d}_{k}.jpg"):
+            self.per[tid] = k + 1
+            self.last[tid] = now
+            self.n += 1
+            self.info["spuren"].setdefault(str(tid), []).append(f"g{tid:03d}_{k}.jpg")
+
+    def add_me(self, img, mx, my, gw, now, w):
+        if self.dir is None or self.me_n >= 6 or now - self.me_last < 3.0:
+            return
+        bw = max(40.0, float(gw))
+        off = 70 * (w / 1920.0)
+        if self._save(img, mx, my, 0.78 * bw, off + 0.1 * bw, 0.95 * bw, f"ich_{self.me_n}.jpg"):
+            self.me_n += 1
+            self.me_last = now
+            self.info.setdefault("ich_bilder", []).append(f"ich_{self.me_n - 1}.jpg")
+
+    def finish(self, result):
+        """Match zu Ende: info.json schreiben, leere Ordner entfernen, alte aufräumen. Gibt den Ordner oder None zurück."""
+        d, self.dir = self.dir, None
+        if d is None or not os.path.isdir(d):
+            return None
+        self.info["ergebnis"] = result
+        self.info["dauer"] = round(time.time() - self.info.get("start", time.time()), 1)
+        try:
+            with open(os.path.join(d, "info.json"), "w", encoding="utf-8") as f:
+                json.dump(self.info, f, ensure_ascii=False, indent=1)
+            dirs = sorted(x for x in os.listdir(GEGNER_DIR) if os.path.isdir(os.path.join(GEGNER_DIR, x)))
+            for old in dirs[:-self.KEEP]:
+                shutil.rmtree(os.path.join(GEGNER_DIR, old), ignore_errors=True)
+        except Exception:
+            return None
+        return d
+
+
+def fetch_battle_brawlers(tag, key, use_proxy=True, since=0.0):
+    """Holt aus dem Kampfprotokoll das neueste Match, das nach 'since' (Unix-Zeit) begann.
+    Gibt (dict mit Brawlern und Ergebnis oder None, Fehlertext) zurück. Keine Spielernamen oder Tags."""
+    tag = clean_tag(tag)
+    key = re.sub(r"\s+", "", key or "")
+    if len(tag) < 3 or not key:
+        return None, "Tag oder Schlüssel fehlt."
+    url = (BS_PROXY if use_proxy else BS_API).format(tag=tag) + "/battlelog"
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                                                   "User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        return None, str(e)[:120]
+    for it in data.get("items", [])[:3]:
+        try:
+            bt = calendar.timegm(time.strptime(it["battleTime"][:15], "%Y%m%dT%H%M%S"))          # UTC -> Unix
+        except Exception:
+            continue
+        if bt + 600 < since:
+            continue
+        b = it.get("battle", {})
+        players = list(b.get("players", []) or [])
+        for team in b.get("teams", []) or []:
+            players += list(team)
+        names = [str((p.get("brawler") or {}).get("name", "")).upper() for p in players]
+        return dict(modus=(it.get("event") or {}).get("mode", b.get("mode", "")), karte=(it.get("event") or {}).get("map", ""),
+                    brawler=[n for n in names if n], ergebnis=b.get("result") or b.get("rank"),
+                    trophaeen=b.get("trophyChange")), ""
+    return None, "Noch kein neues Match im Kampfprotokoll."
+
+
+def make_enemy_package(dest):
+    """Packt die gesammelten Gegnerbilder (ohne Namen, ohne Schlüssel) in eine ZIP-Datei."""
+    import zipfile
+    n = 0
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as z:
+        if os.path.isdir(GEGNER_DIR):
+            for dname in sorted(x for x in os.listdir(GEGNER_DIR) if os.path.isdir(os.path.join(GEGNER_DIR, x)))[-40:]:
+                for fn in os.listdir(os.path.join(GEGNER_DIR, dname)):
+                    z.write(os.path.join(GEGNER_DIR, dname, fn), f"{dname}/{fn}")
+                    n += 1
+    return n
+
+
 def make_error_package(dest):
     """Packt die neuesten Aufnahmen, das Protokoll und das Gehirn in eine ZIP-Datei."""
     import zipfile
@@ -3679,6 +3806,9 @@ class Bot:
         self._last_shot = 0.0
         self.rec = Recorder()
         self.record = True
+        self.collect = True
+        self.sampler = EnemySampler()
+        self.battle_cb = None            # App: holt nach dem Match die Brawler-Liste aus dem Kampfprotokoll
         self._last_img = None
         self._prev_gray = None
         self._prev_cmd = None
@@ -3834,6 +3964,12 @@ class Bot:
         else:
             res = "unknown"
         dur = last - first
+        try:
+            sd = self.sampler.finish(res)
+            if sd and self.battle_cb:
+                self.battle_cb(sd, first)
+        except Exception:
+            pass
         self._tactic_close(last)
         if res == "loss" and not self._m["mk"] and self._ctx:
             self._note_mistake(self._ctx[-1]["t"], "ende")
@@ -4450,6 +4586,8 @@ class Bot:
             self._match_first = now
             self._votes = [0, 0]
             self._reset_match()
+            if self.collect:
+                self.sampler.start(self.mode, self.brawler_name)
             if self.on_match_start:
                 try:
                     self.on_match_start()
@@ -4510,6 +4648,13 @@ class Bot:
             self._gas_log = now
             self.log("☣ Gift in der Nähe - weiche aus" if not gas["inside"] else "☣ Im Gift - laufe heraus")
         tracks = self.tracker.update([(ex - mx, ey + off - my, ew) for ex, ey, ew in reds], now, w, self._cam)
+        if self.collect:
+            try:
+                for t_ in tracks:
+                    self.sampler.add_enemy(img, t_, mx, my, now, w)
+                self.sampler.add_me(img, mx, my, gw, now, w)
+            except Exception:
+                pass
         self.s["enemies"] = len(tracks)
         g = self.genes
         self._m["frames"] += 1
@@ -4868,6 +5013,7 @@ class App(tk.Tk):
         self.update_info = None
         self.learn = tk.BooleanVar(value=bool(self.cfg.get("learn", True)))
         self.record = tk.BooleanVar(value=bool(self.cfg.get("record", True)))
+        self.collect = tk.BooleanVar(value=bool(self.cfg.get("collect", True)))
         self.trophy_result = tk.BooleanVar(value=bool(self.cfg.get("trophy_result", True)))
         self.fast_input = tk.BooleanVar(value=bool(self.cfg.get("fast_input", False)))
         self.aimbot = tk.BooleanVar(value=bool(self.cfg.get("aimbot", True)))
@@ -5867,6 +6013,17 @@ class App(tk.Tk):
                   style="CardMuted.TLabel", wraplength=540, justify="left").pack(anchor="w")
         ttk.Button(cu, text="Jetzt nach Updates suchen / Update aus Datei", command=self.show_update_page).pack(
             fill="x", pady=(8, 0))
+        cg = self.card(ff, "Gegner-Bilder sammeln")
+        ttk.Checkbutton(cg, text="Beim Spielen kleine Bilder der Gegner sammeln (für die Brawler-Erkennung)",
+                        variable=self.collect, style="Card.TCheckbutton",
+                        command=lambda: self._sync_bot()).pack(anchor="w")
+        ttk.Label(cg, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Speichert pro Match höchstens 60 kleine Ausschnitte von Figuren (keine Namen). Mit Spielertag und API-Schlüssel "
+            "(Brawler → Trophäen laden) merkt sich die App nach dem Match auch, welche Brawler gespielt haben. "
+            "Mit ein paar Dutzend Matches kann Claude daraus die Erkennung bauen.")).pack(anchor="w", pady=(4, 6))
+        ttk.Button(cg, text="Gegner-Daten als ZIP packen", style="Accent.TButton",
+                   command=self.enemy_package).pack(fill="x")
+
         c4 = self.card(ff, "Fehlersuche")
         ttk.Checkbutton(c4, text="Bei Fehlern Bildfolgen aufnehmen (besiegt, viel Schaden, festgefahren)",
                         variable=self.record, style="Card.TCheckbutton",
@@ -6012,6 +6169,7 @@ class App(tk.Tk):
             self.bot.serial_cb = lambda sv: self.after(0, lambda: self.serial.set(sv))
             self.bot.on_result = lambda r: self.after(0, lambda: self._count_result(r))
             self.bot.on_match_start = self._trophy_match_start
+            self.bot.battle_cb = self._battle_capture
             self.bot.result_resolver = self._trophy_resolve
         self._sync_bot()
         return self.bot
@@ -6049,6 +6207,7 @@ class App(tk.Tk):
         b.aimbot = self.aimbot.get()
         b.pro_use = self.pro_use.get()
         b.record = self.record.get()
+        b.collect = self.collect.get()
         b.rec.enabled = b.record
 
     def on_mode(self):
@@ -6408,6 +6567,47 @@ class App(tk.Tk):
         if self.mode_var.get() == "Ranked":              # Ranked verändert keine Brawler-Trophäen: Bilderkennung nutzen
             return False
         return bool(self.trophy_result.get() and self.player_tag.strip() and self.api_key.strip() and self.brawler_id)
+
+    def _battle_capture(self, folder, started):
+        """Nach dem Match: Brawler-Liste aus dem Kampfprotokoll zu den gesammelten Bildern speichern (im Hintergrund)."""
+        tag, key, prox = self.player_tag, self.api_key, self.use_proxy
+        if not (tag.strip() and key.strip()):
+            return
+
+        def work():
+            for i in range(5):
+                time.sleep(25 if i == 0 else 20)
+                res, err = fetch_battle_brawlers(tag, key, prox, started)
+                if res:
+                    try:
+                        fp = os.path.join(folder, "info.json")
+                        with open(fp, "r", encoding="utf-8") as f:
+                            info = json.load(f)
+                        info["kampfprotokoll"] = res
+                        with open(fp, "w", encoding="utf-8") as f:
+                            json.dump(info, f, ensure_ascii=False, indent=1)
+                    except Exception:
+                        pass
+                    return
+        threading.Thread(target=work, daemon=True).start()
+
+    def enemy_package(self):
+        dest = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gegner_daten.zip")
+        try:
+            n = make_enemy_package(dest)
+            if not n:
+                messagebox.showinfo("Gegner-Daten", "Noch keine Bilder gesammelt. Lass den Bot ein paar Matches spielen.")
+                return
+            size = os.path.getsize(dest) / 1e6
+            self.log(f"✓ Gegner-Daten gepackt: gegner_daten.zip ({n} Dateien, {size:.1f} MB)")
+            messagebox.showinfo("Gegner-Daten", f"Fertig: gegner_daten.zip ({size:.1f} MB, {n} Dateien).\n"
+                                "Der Ordner öffnet sich. Zieh die Datei in den Chat mit Claude.")
+            try:
+                subprocess.Popen(["explorer", "/select,", dest])
+            except Exception:
+                pass
+        except Exception as e:
+            self.log(f"✗ Gegner-Daten fehlgeschlagen: {e}")
 
     def _trophy_match_start(self):
         """Match beginnt: Trophäen-Stand des Brawlers als Ausgangswert holen (im Hintergrund)."""
@@ -7132,7 +7332,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(), aimbot=self.aimbot.get(), pro_use=self.pro_use.get(), pro_region=self.pro_region,
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), collect=self.collect.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(), aimbot=self.aimbot.get(), pro_use=self.pro_use.get(), pro_region=self.pro_region,
                            crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
