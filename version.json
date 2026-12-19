@@ -1,5 +1,5 @@
 {
-  "version": "1.13.1",
+  "version": "1.13.2",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Tastenbelegung an BlueStacks angepasst: Angriff = Leertaste, Gadget = F. Neues Feld Angriff in den Einstellungen."
+  "notes": "Super = Shift+E (beide Tasten zusammen). Tastenkombinationen mit + möglich."
 }

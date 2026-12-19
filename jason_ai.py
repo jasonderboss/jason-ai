@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.13.1"
+VERSION = "1.13.2"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1208,7 +1208,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         auto_start=True, adb_path="",
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
-                        k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space",
+                        k_up="w", k_left="a", k_down="s", k_right="d", k_super="shift+e", k_gadget="f", k_attack="space",
                         stats=dict(wins=0, losses=0, unknown=0), learn=True)
 
 
@@ -1437,8 +1437,13 @@ def find_yellow_button(img):
 # ----------------------------------------------------------------------------
 VK_NAMES = {"space": 0x20, "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "tab": 0x09, "enter": 0x0D,
             "esc": 0x1B, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27}
-DEFAULT_KEYS = dict(k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space")
+DEFAULT_KEYS = dict(k_up="w", k_left="a", k_down="s", k_right="d", k_super="shift+e", k_gadget="f", k_attack="space")
 STOP_KEY_VK = 0x77   # F8
+
+
+def parse_combo(text):
+    """'shift+e' -> [0x10, 0x45]; einzelne Taste -> [vk]; ungültige Teile werden ignoriert."""
+    return [vk for vk in (parse_key(x) for x in str(text or "").split("+")) if vk]
 
 
 def parse_key(name):
@@ -1765,15 +1770,18 @@ class WinBackend:
     def aim_super(self, tx, ty):
         if not self.can_input():
             return
-        vk = parse_key(self.keys["k_super"])
-        if not vk:
+        vks = parse_combo(self.keys["k_super"])
+        if not vks:
             return
         sx, sy = self._screen(tx, ty)
         self.api.mouse_move(sx, sy)
         time.sleep(0.02)
-        self.api.key(vk, True)
-        time.sleep(0.06)
-        self.api.key(vk, False)
+        for vk in vks:                     # z. B. Shift+E: erst Shift halten, dann E
+            self.api.key(vk, True)
+            time.sleep(0.03)
+        time.sleep(0.05)
+        for vk in reversed(vks):
+            self.api.key(vk, False)
 
     def press_gadget(self):
         vk = parse_key(self.keys["k_gadget"])
@@ -2771,6 +2779,8 @@ class App(tk.Tk):
         self.keyvars = {k: tk.StringVar(value=self.cfg.get(k) or DEFAULT_KEYS[k]) for k in DEFAULT_KEYS}
         if "k_attack" not in self.cfg and self.keyvars["k_gadget"].get() == "q":   # alte Standardwerte (1.12/1.13)
             self.keyvars["k_gadget"].set("f")
+        if self.keyvars["k_super"].get().strip().lower() == "e":      # Super braucht Shift und E zusammen
+            self.keyvars["k_super"].set("shift+e")
         cr = self.cfg.get("crop") or [0, 0, 0, 0]
         self.cropvars = [tk.StringVar(value=str(cr[i] if i < len(cr) else 0)) for i in range(4)]
         lo0 = self.cfg.get("loadouts") or {}
@@ -3271,7 +3281,7 @@ class App(tk.Tk):
         ttk.Label(c2, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
             "Gezielt wird mit dem Mauszeiger, geschossen mit der Angriffstaste (Feld leer = linke Maustaste). Die Tasten müssen zu "
             "deiner BlueStacks-Steuerung für Brawl Stars passen (Tastatur-Symbol in BlueStacks). "
-            "Erlaubt: ein Buchstabe oder eine Zahl, space, shift, ctrl, alt, tab, F1–F12."
+            "Erlaubt: ein Buchstabe oder eine Zahl, space, shift, ctrl, alt, tab, F1–F12. Mehrere Tasten zusammen mit +, z. B. shift+e."
             )).pack(anchor="w", pady=(8, 0))
 
         c3 = self.card(t, "BlueStacks-Fenster")
