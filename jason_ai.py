@@ -30,7 +30,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.46.0"
+VERSION = "1.46.1"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -2213,7 +2213,7 @@ def find_action_button(img):
     """Sucht unten in der Mitte einen großen, einfarbigen Knopf (gelb, grün oder blau), zum Beispiel „Weiter“ auf dem
     Ergebnisbildschirm. Gibt (x, y) oder None."""
     h, w = img.shape[:2]
-    x0, x1, y0, y1 = int(0.25 * w), int(0.75 * w), int(0.78 * h), h
+    x0, x1, y0, y1 = int(0.25 * w), int(0.98 * w), int(0.78 * h), h      # auch rechts unten: „Nochmal spielen“
     roi = img[y0:y1, x0:x1]
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     best = None
@@ -4713,9 +4713,10 @@ class Bot:
                     self.log("Besiegt: „Verlassen“ gedrückt, nächstes Match folgt")
                     time.sleep(0.6)
                     return
-            if self._last_leave and now - self._last_leave < 90 and now - self._last_post > 2.5:
+            ref_t = max(self._last_leave, self._last_match_frame if now - self._last_match_frame > 8 else 0.0)   # Verlassen, sonst Matchende
+            if ref_t and now - ref_t < 90 and now - self._last_post > 2.5:
                 ab = find_action_button(img)             # nach dem Verlassen: Ergebnis- und Belohnungsbildschirme wegklicken
-                since = now - self._last_leave
+                since = now - ref_t
                 if ab:
                     self.adb.tap(ab[0], ab[1])
                     self._last_post = now
@@ -4724,10 +4725,12 @@ class Bot:
                     time.sleep(0.5)
                     return
                 if since > 6:
-                    self.adb.tap(*self.pt((0.5, 0.91), size))
+                    self._post_n = getattr(self, "_post_n", 0) + 1
+                    spot = ((0.5, 0.91), PLAY_BUTTON, (0.5, 0.91), (0.88, 0.90))[self._post_n % 4]   # auch rechts unten: „Nochmal spielen“
+                    self.adb.tap(*self.pt(spot, size))
                     self._last_post = now
-                    self.s["action"] = "Nach dem Match: tippe unten Mitte"
-                    self.log("Nach dem Match: Knopf nicht erkannt, tippe unten Mitte")
+                    self.s["action"] = "Nach dem Match: tippe unten"
+                    self.log(f"Nach dem Match: Knopf nicht erkannt, tippe {int(spot[0] * 100)}%/{int(spot[1] * 100)}%")
                     time.sleep(0.5)
                     return
             if self._other_since is None:

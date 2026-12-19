@@ -1,5 +1,5 @@
 {
-  "version": "1.46.0",
+  "version": "1.46.1",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Besseres Lernsignal: Der Bot bewertet jedes Match jetzt auch nach Power-Würfeln, Überlebenszeit und Platzierung (über die Trophäenänderung). Große Trophäenänderungen zählen stärker."
+  "notes": "Nach einer Niederlage sucht der Bot den Knopf für das nächste Spiel auch rechts unten und tippt abwechselnd auf mehrere Stellen, falls er ihn nicht erkennt."
 }
