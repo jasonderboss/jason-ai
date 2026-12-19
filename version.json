@@ -1,5 +1,5 @@
 {
-  "version": "1.28.0",
+  "version": "1.29.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Selbststeuerung: Die KI setzt sich eigene Lernziele aus ihren häufigsten Fehlern und probiert bei Stillstand oder Rückschritt mutiger aus. Anzeige im Gehirn-Tab."
+  "notes": "Aimbot-Zielen: eigenes Schussziel (verletzt, nah, gut vorhersagbar), genauere Laufrichtung aus mehreren Bildern, schnellere Schussfolge. Schalter in den Einstellungen."
 }

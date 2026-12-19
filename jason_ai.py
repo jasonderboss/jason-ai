@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.28.0"
+VERSION = "1.29.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1794,7 +1794,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
                         k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift",
-                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, trophy_result=True, fast_input=False)
+                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, trophy_result=True, fast_input=False, aimbot=True)
 
 
 def load_settings():
@@ -2581,6 +2581,31 @@ def ensure_mss(log=None):
         return False
 
 
+def fit_velocity(hist):
+    """Geschwindigkeit aus den letzten Positionen (Ausgleichsgerade). Gibt (vx, vy, Verlässlichkeit 0..1) oder None.
+    Verlässlichkeit: wie gerade der Gegner läuft (1 = gleichmäßig geradeaus, nahe 0 = Zickzack/ruckartig)."""
+    n = len(hist)
+    if n < 3:
+        return None
+    t0 = hist[-1][0]
+    ts = [h[0] - t0 for h in hist]
+    if ts[0] > -0.12:
+        return None
+    mt = sum(ts) / n
+    den = sum((t - mt) ** 2 for t in ts)
+    if den < 1e-6:
+        return None
+    mx = sum(h[1] for h in hist) / n
+    my = sum(h[2] for h in hist) / n
+    vx = sum((t - mt) * (h[1] - mx) for t, h in zip(ts, hist)) / den
+    vy = sum((t - mt) * (h[2] - my) for t, h in zip(ts, hist)) / den
+    # Abweichung von der Geraden
+    res = sum(math.hypot(h[1] - (mx + vx * (t - mt)), h[2] - (my + vy * (t - mt))) for t, h in zip(ts, hist)) / n
+    spd = math.hypot(vx, vy) * (ts[-1] - ts[0])
+    conf = 1.0 / (1.0 + 4.0 * res / max(8.0, spd))
+    return vx, vy, max(0.0, min(1.0, conf))
+
+
 class Tracker:
     """Verfolgt Gegner über mehrere Bilder in Weltkoordinaten (Kamera/Eigenbewegung herausgerechnet):
     Position relativ zu mir, echte Geschwindigkeit, Leben, ob das Ziel stillsteht (z. B. eine Kiste)."""
@@ -2611,13 +2636,21 @@ class Tracker:
             if best is None:
                 self.tracks.append(dict(id=self._next, pos=(rx, ry), wpos=(wx, wy), first=(wx, wy), t0=now,
                                         vel=(0.0, 0.0), t=now, maxw=bw, hp=1.0, age=1, seen=True,
-                                        static=False))
+                                        static=False, hist=[(now, wx, wy)], conf=0.0))
                 self._next += 1
                 continue
             dt = now - best["t"]
             if 0.05 < dt < 1.5:
                 raw = ((wx - best["wpos"][0]) / dt, (wy - best["wpos"][1]) / dt)
                 best["vel"] = (0.5 * best["vel"][0] + 0.5 * raw[0], 0.5 * best["vel"][1] + 0.5 * raw[1])
+            hs = best.setdefault("hist", [])
+            hs.append((now, wx, wy))
+            while len(hs) > 10 or (len(hs) > 3 and now - hs[0][0] > 0.7):
+                hs.pop(0)
+            fit = fit_velocity(hs)
+            if fit:                                      # Gerade durch die letzten Positionen: ruhiger als zwei Bilder
+                best["vel"] = (0.35 * best["vel"][0] + 0.65 * fit[0], 0.35 * best["vel"][1] + 0.65 * fit[1])
+                best["conf"] = fit[2]
             best["wpos"], best["pos"], best["t"], best["seen"] = (wx, wy), (rx, ry), now, True
             best["age"] += 1
             best["maxw"] = max(best["maxw"], bw)
@@ -3267,6 +3300,7 @@ class Bot:
         self._votes = [0, 0]
         self.brain = BRAIN
         self.learn = True
+        self.aimbot = True
         self.genes = default_genes()
         self._m = self._new_metrics()
         self._prev_hp = None
@@ -3298,6 +3332,7 @@ class Bot:
         self._cam = (0.0, 0.0)          # zurückgelegter Weg der eigenen Figur in dieser Runde (Pixel)
         self._prev_me = None
         self._lock_id = None
+        self._shot_id = None
         self._hit_t = 0.0
         self._dmg = collections.deque(maxlen=30)
         self._dt = 0.0                  # gemessene Dauer eines Durchlaufs (geglättet)
@@ -3342,6 +3377,7 @@ class Bot:
         self._cam = (0.0, 0.0)
         self._prev_me = None
         self._lock_id = None
+        self._shot_id = None
         self._hit_t = 0.0
         self._dmg.clear()
         self._m = self._new_metrics()
@@ -4082,33 +4118,48 @@ class Bot:
             self.s["action"] = f"Weiche seitlich aus ({int(dist)}px)"
             self.move(-uy * side, ux * side, size, 200)
 
-        # Zielpunkt mit Vorhalt (Gegnerbewegung + Geschossflugzeit + Verzögerung)
+        # Aimbot: Schussziel getrennt vom Laufziel wählen (in Reichweite, verletzt, gut vorhersagbar)
+        stgt = tgt
+        if self.aimbot:
+            cand = [t for t in tracks if not t.get("static") and math.hypot(*t["pos"]) < want * 1.6]
+            if cand:
+                def _sprio(t):
+                    d_ = math.hypot(*t["pos"])
+                    k = d_ * (0.45 + 0.9 * t["hp"]) * (1.25 - 0.4 * t.get("conf", 0.5))
+                    if t["id"] == self._shot_id:
+                        k *= 0.8                      # beim Schussziel bleiben, nicht dauernd wechseln
+                    return k
+                stgt = min(cand, key=_sprio)
+                self._shot_id = stgt["id"]
+        sdx, sdy = stgt["pos"]
         proj = self.tweak.get("proj") or CLASS_PROJ.get(self.brawler_class, "mid")
         # Verzögerung bis der Schuss wirkt: gemessene Schleifenzeit + Eingabe (Fenster) bzw. fest (ADB)
         lat = max(0.08, min(0.35, self._dt + 0.05)) if self.direct and self._dt else LATENCY
-        ax, ay = dx, dy
-        if tgt["age"] >= 2 and not tgt.get("static"):
-            vx, vy = tgt["vel"]                           # echte Geschwindigkeit des Gegners (Eigenbewegung schon abgezogen)
+        ax, ay = sdx, sdy
+        if stgt["age"] >= 2 and not stgt.get("static"):
+            vx, vy = stgt["vel"]                          # echte Geschwindigkeit des Gegners (Eigenbewegung schon abgezogen)
+            lead_k = g["lead"] * ((0.55 + 0.45 * stgt.get("conf", 0.5)) if self.aimbot else 1.0)
             if math.hypot(vx, vy) > 0.02 * w:
                 tt = lat
                 for _ in range(3):                         # Flugzeit hängt vom Treffpunkt ab: Näherung wiederholen
                     if proj == "lob":
                         tt = LOB_TIME + lat
                         break
-                    px_, py_ = dx + vx * tt, dy + vy * tt
+                    px_, py_ = sdx + vx * tt, sdy + vy * tt
                     tiles = math.hypot(px_, py_) / (w / TILES_ON_SCREEN)
                     tt = lat + tiles / PROJ_TILES.get(proj, 9.0)
-                ox, oy = vx * tt * g["lead"], vy * tt * g["lead"]
+                ox, oy = vx * tt * lead_k, vy * tt * lead_k
                 cap = 0.16 * w
                 n = math.hypot(ox, oy)
                 if n > cap:
                     ox, oy = ox * cap / n, oy * cap / n
-                ax, ay = dx + ox, dy + oy
+                ax, ay = sdx + ox, sdy + oy
         power = 1.0
         if proj == "lob":
             power = max(0.25, min(1.0, math.hypot(ax, ay) / (want * 1.6)))
 
-        if dist < want * 1.6:
+        sdist = math.hypot(sdx, sdy) or 1.0
+        if (sdist if self.aimbot else dist) < want * 1.6:
             fire = True
             why = ""
             if self._retreating and dist > want * 0.7:
@@ -4119,7 +4170,7 @@ class Bot:
                 fire, why = False, "Munition leer"
             elif self._ammo < 2.0 and not (dist <= want * 1.1 or t_hp < 0.35 or pressing):
                 fire, why = False, "letzte Munition aufsparen"
-            elif now - self._last_shot < 0.25:
+            elif now - self._last_shot < (0.17 if (self.aimbot and self._ammo >= 2.0) else 0.25):
                 fire = False
             if fire:
                 self.shoot(ax, ay, size, ATTACK, power)
@@ -4127,7 +4178,7 @@ class Bot:
                 self._ammo = max(0.0, self._ammo - 1.0)
             elif why:
                 self.s["action"] = f"{self.s['action']} | {why}"
-            self._use_special(img, size, now, dist, want, my_hp, t_hp, ax, ay, power)
+            self._use_special(img, size, now, sdist if self.aimbot else dist, want, my_hp, stgt["hp"] if self.aimbot else t_hp, ax, ay, power)
 
     def _use_special(self, img, size, now, dist, want, my_hp, t_hp, ax, ay, power):
         """Super und Gadget einsetzen, wenn sie bereit sind und die Lage passt."""
@@ -4265,6 +4316,7 @@ class App(tk.Tk):
         self.record = tk.BooleanVar(value=bool(self.cfg.get("record", True)))
         self.trophy_result = tk.BooleanVar(value=bool(self.cfg.get("trophy_result", True)))
         self.fast_input = tk.BooleanVar(value=bool(self.cfg.get("fast_input", False)))
+        self.aimbot = tk.BooleanVar(value=bool(self.cfg.get("aimbot", True)))
         self._tbase = {}                 # Trophäen-Stand pro Brawler vor dem Match
         self._tpending = 0               # Anzahl laufender Ergebnis-Abfragen
         self._tnote = False
@@ -5010,6 +5062,12 @@ class App(tk.Tk):
 
     def _build_settings_tab(self):
         t = self._page("Einstellungen")
+        ca = self.card(t, "Zielen")
+        ttk.Checkbutton(ca, text="Aimbot-Zielen: bestes Schussziel wählen, Bewegung genauer vorhersagen", variable=self.aimbot,
+                        style="Card.TCheckbutton", command=self._save).pack(anchor="w")
+        ttk.Label(ca, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Wählt unter allen Gegnern in Reichweite den, der am besten zu treffen ist (verletzt, nah, läuft gleichmäßig), "
+            "schätzt die Laufrichtung aus mehreren Bildern und schießt etwas schneller nacheinander. Gilt ab dem nächsten Start.")).pack(anchor="w", pady=(4, 0))
         cf = self.card(t, "Eingabe-Tempo")
         ttk.Checkbutton(cf, text="Schnell-Modus: kürzere Pausen bei Schüssen und Fähigkeiten", variable=self.fast_input,
                         style="Card.TCheckbutton", command=self._save).pack(anchor="w")
@@ -5219,6 +5277,7 @@ class App(tk.Tk):
         global INPUT_SCALE
         INPUT_SCALE = 0.5 if self.fast_input.get() else 1.0
         b.learn = self.learn.get()
+        b.aimbot = self.aimbot.get()
         b.record = self.record.get()
         b.rec.enabled = b.record
 
@@ -6262,7 +6321,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(),
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(), aimbot=self.aimbot.get(),
                            crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
