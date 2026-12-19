@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.10.1"
+VERSION = "1.11.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -117,6 +117,7 @@ PLAY_BUTTON = (0.86, 0.92)
 MENU_TAPS = [(0.50, 0.92), (0.86, 0.92), (0.50, 0.80)]  # "Weiter", "Nochmal" ...
 MODE_BUTTON = (0.70, 0.92)         # Button "Spielmodus wählen" in der Lobby
 
+GADGET = (0.735, 0.80)             # geschätzte Position des Gadget-Buttons (grün)
 JOY_RADIUS = 0.07
 AIM_RADIUS = 0.05
 
@@ -149,13 +150,64 @@ CLASS_PROFILES = {
 }
 
 
-def profile_for(mode_name, brawler_class):
-    """Kampfdistanz und Aggressivität aus Modus und (optional) Brawler-Klasse."""
+# Feinabstimmung pro Brawler (geschätzt aus Spielwissen, keine Messwerte):
+#   rng  = Faktor auf die Kampfdistanz der Klasse      aggr = Zuschlag auf die Aggressivität
+#   sup  = wann die Super eingesetzt wird: enemy (Gegner in Reichweite), heal (wenn verletzt),
+#          dash (zum Rankommen/Angreifen), defense (wenn bedrängt)
+#   spd  = Lauftempo slow/normal/fast        proj = Geschossart fast/mid/slow/lob
+TWEAKS = {
+    "shelly": dict(rng=0.80, aggr=0.15), "colt": dict(proj="fast"),
+    "bull": dict(rng=0.70, aggr=0.20, sup="dash"), "elprimo": dict(rng=0.65, aggr=0.20, sup="dash"),
+    "mortis": dict(rng=0.60, aggr=0.20, sup="dash", spd="fast"),
+    "piper": dict(rng=1.25, aggr=-0.15, sup="defense", proj="fast"),
+    "brock": dict(rng=1.10, aggr=-0.10), "dynamike": dict(rng=1.10, aggr=-0.10, proj="lob"),
+    "barley": dict(rng=1.05, aggr=-0.10, proj="lob"), "tick": dict(rng=1.00, aggr=-0.10, proj="lob"),
+    "poco": dict(rng=0.95, sup="heal"), "pam": dict(rng=0.95, sup="heal"),
+    "byron": dict(rng=1.10, aggr=-0.05, sup="heal"), "max": dict(rng=0.95, aggr=0.05, sup="dash", spd="fast"),
+    "edgar": dict(rng=0.60, aggr=0.25, sup="dash", spd="fast"), "fang": dict(rng=0.65, aggr=0.20, sup="dash", spd="fast"),
+    "leon": dict(rng=0.75, aggr=0.10, sup="dash", spd="fast"), "crow": dict(rng=0.95, aggr=0.05, spd="fast", proj="fast"),
+    "spike": dict(rng=1.00), "gale": dict(rng=0.90), "surge": dict(rng=0.85, aggr=0.10),
+    "jacky": dict(rng=0.60, aggr=0.15), "frank": dict(rng=0.75, aggr=0.10, spd="slow"),
+    "darryl": dict(rng=0.65, aggr=0.20, sup="dash"), "rosa": dict(rng=0.60, aggr=0.20, sup="defense"),
+    "stu": dict(rng=0.75, aggr=0.15, sup="dash", spd="fast"), "squeak": dict(rng=1.00, aggr=-0.05, proj="lob"),
+    "mandy": dict(rng=1.20, aggr=-0.15, proj="fast"), "belle": dict(rng=1.15, aggr=-0.10, proj="fast"),
+    "angelo": dict(rng=1.15, aggr=-0.10), "maisie": dict(rng=1.10, aggr=-0.10),
+    "rico": dict(rng=1.05, proj="fast"), "nita": dict(rng=0.85, aggr=0.05),
+    "carl": dict(rng=0.90, aggr=0.05), "amber": dict(rng=0.95), "colette": dict(rng=0.90, aggr=0.05),
+    "bo": dict(rng=1.00), "jessie": dict(rng=1.00), "gene": dict(rng=1.00),
+}
+SPEED_FRAC = {"slow": 0.085, "normal": 0.105, "fast": 0.125}     # Laufweg in Bildbreiten pro Sekunde
+PROJ_TILES = {"fast": 12.0, "mid": 9.0, "slow": 6.0}                # Geschossgeschwindigkeit in Feldern/s
+TILES_ON_SCREEN = 24.0                                              # ungefähr so viele Felder passen quer ins Bild
+LATENCY = 0.35                                                      # Verzögerung Screenshot -> Befehl
+LOB_TIME = 0.9                                                      # Flugzeit von Wurfgeschossen
+CLASS_PROJ = {"Sniper": "fast", "Marksman": "fast", "Artillery": "lob", "Thrower": "lob"}
+
+
+def tweak_for(name):
+    return TWEAKS.get(re.sub(r"[^a-z0-9]", "", str(name or "").lower()), {})
+
+
+def profile_for(mode_name, brawler_class, brawler_name=""):
+    """Kampfdistanz und Aggressivität aus Modus, Brawler-Klasse und (optional) Brawler."""
     p = MODES.get(mode_name, MODES[DEFAULT_MODE])
     cp = CLASS_PROFILES.get(brawler_class or "")
-    if cp:
-        return cp[0], (p["aggr"] + cp[1]) / 2
-    return p["range"], p["aggr"]
+    rng, aggr = (cp[0], (p["aggr"] + cp[1]) / 2) if cp else (p["range"], p["aggr"])
+    t = tweak_for(brawler_name)
+    rng = round(min(0.40, max(0.10, rng * t.get("rng", 1.0))), 2)
+    aggr = min(1.0, max(0.0, aggr + t.get("aggr", 0.0)))
+    return rng, aggr
+
+
+def gadget_kind(text):
+    t = str(text or "").lower()
+    if any(k in t for k in ("heal", "regenerat", "restor", "recover")):
+        return "heal"
+    if any(k in t for k in ("shield", "immun", "invincib", "damage reduc", "protect")):
+        return "shield"
+    if any(k in t for k in ("speed", "dash", "jump", "teleport", "boost", "faster", "leap")):
+        return "speed"
+    return "damage"
 
 
 THEMES = {
@@ -985,6 +1037,73 @@ def fetch_trophies(tag, key, use_proxy=True):
     return out, ""
 
 
+def _parse_items(items):
+    """Gadgets / Star Powers / Gear: [{name, desc, url}] (tolerant gegenüber Formatänderungen)."""
+    out = []
+    for it in items or []:
+        try:
+            name = str(it["name"]).strip().title()
+        except (KeyError, TypeError):
+            continue
+        desc = re.sub(r"<[^>]+>", "", str(it.get("description") or it.get("descriptionHtml") or ""))
+        url = it.get("imageUrl") or it.get("imageUrl2") or ""
+        out.append(dict(name=name, desc=desc.strip(), url=url if str(url).startswith("https://") else ""))
+    return out
+
+
+GEAR_APIS = ["https://api.brawlify.com/v1/gears", "https://api.brawlapi.com/v1/gears"]
+GEAR_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "gears.json")
+ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "icons")
+
+
+def load_gears():
+    """Liste aller Gears (Ausrüstung). Aus dem Internet, sonst aus dem Zwischenspeicher."""
+    for url in GEAR_APIS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            items = data.get("list") if isinstance(data, dict) else data
+            lst, seen = [], set()
+            for g in _parse_items(items):
+                if g["name"] not in seen:
+                    seen.add(g["name"])
+                    lst.append(g)
+            if lst:
+                os.makedirs(os.path.dirname(GEAR_CACHE), exist_ok=True)
+                with open(GEAR_CACHE, "w", encoding="utf-8") as f:
+                    json.dump(lst, f, ensure_ascii=False)
+                return lst
+        except Exception:
+            continue
+    try:
+        with open(GEAR_CACHE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def ensure_icon(url):
+    """Kleines Symbol (nur PNG) laden und lokal merken. Gibt den Pfad oder None zurück."""
+    if not url:
+        return None
+    path = os.path.join(ICON_DIR, re.sub(r"[^A-Za-z0-9]", "_", url)[-80:] + ".png")
+    if os.path.exists(path) and os.path.getsize(path) > 100:
+        return path
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = r.read()
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            os.makedirs(ICON_DIR, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+            return path
+    except Exception:
+        pass
+    return None
+
+
 def parse_brawlers(data):
     """Liest die Brawlify-Antwort. Tolerant gegenüber kleinen Formatänderungen."""
     items = data.get("list") if isinstance(data, dict) else data
@@ -1012,6 +1131,7 @@ def parse_brawlers(data):
             if isinstance(u, str) and u.startswith("https://") and u not in urls:
                 urls.append(u)
         out.append(dict(id=bid, name=name, cls=cname, urls=urls, rarity=rname,
+                        gadgets=_parse_items(b.get("gadgets")), star_powers=_parse_items(b.get("starPowers")),
                         rrank=rrank, rcolor=rcolor if re.fullmatch(r"#[0-9a-fA-F]{6}", rcolor) else ""))
     out.sort(key=lambda x: x["name"].lower())
     return out
@@ -1087,7 +1207,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         super=True, update_url=DEFAULT_UPDATE_URL, auto_update=True,
                         auto_start=True, adb_path="",
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
-                        b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={},
+                        b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={},
                         stats=dict(wins=0, losses=0, unknown=0))
 
 
@@ -1251,6 +1371,25 @@ class Adb:
 # Bilderkennung
 # ----------------------------------------------------------------------------
 def find_bars(img, color):
+    return [(x, y) for x, y, _ in find_bars_w(img, color)]
+
+
+def patch_fraction(img, frac, kind):
+    """Anteil gelber (Super) bzw. grüner (Gadget) Pixel rund um einen Button: grob 'ist bereit'."""
+    h, w = img.shape[:2]
+    cx, cy, r = int(frac[0] * w), int(frac[1] * h), int(0.032 * w)
+    patch = img[max(0, cy - r):cy + r, max(0, cx - r):cx + r]
+    if patch.size == 0:
+        return 0.0
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    if kind == "yellow":
+        m = cv2.inRange(hsv, (18, 130, 180), (34, 255, 255))
+    else:
+        m = cv2.inRange(hsv, (45, 110, 130), (85, 255, 255))
+    return float(m.sum() / 255.0) / m.size
+
+
+def find_bars_w(img, color):
     h, w = img.shape[:2]
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     if color == "red":
@@ -1264,9 +1403,9 @@ def find_bars(img, color):
     res = []
     for c in cnts:
         x, y, bw, bh = cv2.boundingRect(c)
-        if 35 * scale < bw < 220 * scale and 5 * scale < bh < 30 * scale \
-                and bw > bh * 2.5 and y < h * 0.85:
-            res.append((x + bw / 2, y + bh / 2))
+        if 14 * scale < bw < 220 * scale and 5 * scale < bh < 30 * scale \
+                and bw > bh * 1.4 and y < h * 0.85:
+            res.append((x + bw / 2, y + bh / 2, float(bw)))
     return res
 
 
@@ -1289,6 +1428,46 @@ def find_yellow_button(img):
             if best is None or bw * bh > best[0]:
                 best = (bw * bh, cx, cy, (x, y, bw, bh))
     return (best[1], best[2], best[3]) if best else None
+
+
+class Tracker:
+    """Verfolgt Gegner über mehrere Bilder: Position relativ zu mir, Geschwindigkeit, Leben."""
+
+    def __init__(self):
+        self.tracks = []
+        self._next = 1
+
+    def reset(self):
+        self.tracks, self._next = [], 1
+
+    def update(self, dets, now, w):
+        """dets: Liste (rx, ry, balkenbreite). Gibt die in diesem Bild gesehenen Tracks zurück."""
+        gate = 0.16 * w
+        for tr in self.tracks:
+            tr["seen"] = False
+        for rx, ry, bw in sorted(dets, key=lambda d: math.hypot(d[0], d[1])):
+            best, bd = None, gate
+            for tr in self.tracks:
+                if tr["seen"]:
+                    continue
+                d = math.hypot(rx - tr["pos"][0], ry - tr["pos"][1])
+                if d < bd:
+                    best, bd = tr, d
+            if best is None:
+                self.tracks.append(dict(id=self._next, pos=(rx, ry), vel=(0.0, 0.0), t=now, maxw=bw,
+                                        hp=1.0, age=1, seen=True))
+                self._next += 1
+                continue
+            dt = now - best["t"]
+            if 0.08 < dt < 1.5:
+                raw = ((rx - best["pos"][0]) / dt, (ry - best["pos"][1]) / dt)
+                best["vel"] = (0.5 * best["vel"][0] + 0.5 * raw[0], 0.5 * best["vel"][1] + 0.5 * raw[1])
+            best["pos"], best["t"], best["seen"] = (rx, ry), now, True
+            best["age"] += 1
+            best["maxw"] = max(best["maxw"], bw)
+            best["hp"] = max(0.0, min(1.0, bw / best["maxw"])) if best["maxw"] else 1.0
+        self.tracks = [t for t in self.tracks if t["seen"] or now - t["t"] < 1.2]
+        return [t for t in self.tracks if t["seen"]]
 
 
 RESULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
@@ -1316,6 +1495,16 @@ class Bot:
         self.paused = False
         self.serial_cb = None
         self.brawler_class = ""
+        self.brawler_name = ""
+        self.tweak = {}
+        self.gadget_kind = ""            # "" = kein Gadget gewählt
+        self.tracker = Tracker()
+        self._me_maxw = 0.0
+        self._mv = (0.0, 0.0, 0.0)
+        self._retreating = False
+        self._strafe = (1, 0.0)
+        self._last_gadget = 0.0
+        self._last_seen_enemy = 0.0
         self.use_super = True
         self.mode = DEFAULT_MODE
         self.range_frac = 0.22
@@ -1332,13 +1521,21 @@ class Bot:
         self._votes = [0, 0]
         # Status für die Anzeige
         self.s = dict(connected=None, state="–", enemies=0, matches=0,
-                      action="–", error="–", ready=None, started=None)
+                      action="–", error="–", ready=None, started=None, my_hp=None, t_hp=None)
 
     def apply_mode(self, name):
         p = MODES.get(name, MODES[DEFAULT_MODE])
         self.mode = name
-        self.range_frac, self.aggr = profile_for(name, self.brawler_class)
+        self.tweak = tweak_for(self.brawler_name)
+        self.range_frac, self.aggr = profile_for(name, self.brawler_class, self.brawler_name)
         self.use_super = p["super"]
+
+    def _reset_match(self):
+        self.last_super = time.time()
+        self._last_gadget = time.time()
+        self.tracker.reset()
+        self._me_maxw = 0.0
+        self._retreating = False
 
     def get_state(self, img):
         """'menu' = gelber Button da (Lobby/Ergebnis), 'match' = grüner Balken, sonst 'other'."""
@@ -1394,14 +1591,15 @@ class Bot:
 
     def move(self, dx, dy, size, ms=250):
         n = math.hypot(dx, dy) or 1
+        self._mv = (dx / n, dy / n, time.time())
         jx, jy = self.pt(JOYSTICK, size)
         r = JOY_RADIUS * size[0]
         self.adb.swipe(jx, jy, jx + dx / n * r, jy + dy / n * r, ms)
 
-    def shoot(self, dx, dy, size, button=ATTACK):
+    def shoot(self, dx, dy, size, button=ATTACK, power=1.0):
         n = math.hypot(dx, dy) or 1
         bx, by = self.pt(button, size)
-        r = AIM_RADIUS * size[0]
+        r = AIM_RADIUS * size[0] * power
         self.adb.swipe(bx, by, bx + dx / n * r, by + dy / n * r, 90)
 
     # ---- Bereit machen ----------------------------------------------------
@@ -1567,51 +1765,138 @@ class Bot:
         if self._match_first is None or now - self._last_match_frame > 150:
             self._match_first = now
             self._votes = [0, 0]
+            self._reset_match()
         self._last_match_frame = now
         self._menu_first = None
-        me = find_bars(img, "green")
-        enemies = find_bars(img, "red")
-        self.s["enemies"] = len(enemies)
+        greens = find_bars_w(img, "green")
+        reds = find_bars_w(img, "red")
         self.s["state"] = "Match"
         if not self._in_match and now - self._last_match > 20:
             self.s["matches"] += 1
             self._last_match = now
         self._in_match = True
 
-        mx, my = me[0]
-        my += 70 * (w / 1920.0)
+        off = 70 * (w / 1920.0)
+        gx, gy, gw = min(greens, key=lambda g: math.hypot(g[0] - w / 2, g[1] - h * 0.45))
+        mx, my = gx, gy + off
+        self._me_maxw = max(self._me_maxw, gw)
+        my_hp = max(0.0, min(1.0, gw / self._me_maxw)) if self._me_maxw else 1.0
+        self.s["my_hp"] = my_hp
 
-        if not enemies:
+        tracks = self.tracker.update([(ex - mx, ey + off - my, ew) for ex, ey, ew in reds], now, w)
+        self.s["enemies"] = len(tracks)
+
+        if not tracks:
+            self.s["t_hp"] = None
             self.s["action"] = "Kein Gegner - suche"
+            if my_hp < 0.6 and now - self._last_seen_enemy < 5:
+                self.s["action"] = "Gegner weg - erhole mich"
+                return
             self.move(w / 2 - mx + random.randint(-150, 150),
                       h / 2 - my + random.randint(-150, 150), size, 350)
             return
+        self._last_seen_enemy = now
 
-        ex, ey = min(enemies, key=lambda e: math.hypot(e[0] - mx, e[1] - my))
-        ey += 70 * (w / 1920.0)
-        dx, dy = ex - mx, ey - my
-        dist = math.hypot(dx, dy)
         want = self.range_frac * w
+        # Ziel: nah dran und möglichst verletzt
+        tgt = min(tracks, key=lambda t: math.hypot(*t["pos"]) * (0.6 + 0.8 * t["hp"]))
+        dx, dy = tgt["pos"]
+        dist = math.hypot(dx, dy) or 1.0
+        t_hp = tgt["hp"]
+        self.s["t_hp"] = t_hp
+        n_close = sum(1 for t in tracks if math.hypot(*t["pos"]) < want * 1.6)
 
-        if dist > want * 1.15:
-            self.s["action"] = f"Nähere mich ({int(dist)}px)"
-            self.move(dx, dy, size, 220)
-        elif dist < want * 0.6:
-            self.s["action"] = f"Weiche aus ({int(dist)}px)"
-            self.move(-dx, -dy, size, 220)
-        elif random.random() < self.aggr:
+        # Eigene Bewegung (für die Vorhersage) und Lauftempo
+        spd = SPEED_FRAC.get(self.tweak.get("spd", "normal"), 0.105) * w
+        mv = self._mv
+        my_vel = (mv[0] * spd, mv[1] * spd) if now - mv[2] < 0.5 else (0.0, 0.0)
+
+        # Rückzug / Druck anhand des Lebens
+        retreat_hp = max(0.2, min(0.5, 0.40 - 0.2 * (self.aggr - 0.5)))
+        if self._retreating:
+            if my_hp > 0.65:
+                self._retreating = False
+        elif my_hp < retreat_hp or (n_close >= 2 and my_hp < 0.6):
+            self._retreating = True
+        pressing = (not self._retreating) and t_hp < 0.4 and my_hp > 0.45
+        aggr = min(1.0, self.aggr + (0.35 if pressing else 0.0))
+        band = want * (0.75 if pressing else 1.0)
+
+        # Bewegung
+        ux, uy = dx / dist, dy / dist
+        if now > self._strafe[1]:
+            self._strafe = (random.choice((-1, 1)), now + random.uniform(0.5, 1.1))
+        side = self._strafe[0]
+        if self._retreating:
+            if dist > want * 2.0:
+                self.s["action"] = f"Erhole mich ({int(my_hp * 100)}% Leben)"
+            else:
+                self.s["action"] = f"Ziehe mich zurück ({int(my_hp * 100)}% Leben)"
+                self.move(-ux - uy * side * 0.5, -uy + ux * side * 0.5, size, 260)
+        elif dist > band * 1.15:
+            self.s["action"] = ("Setze nach (Gegner schwach)" if pressing else "Nähere mich") + f" ({int(dist)}px)"
+            self.move(ux, uy, size, 220)
+        elif dist < band * 0.6:
+            self.s["action"] = f"Halte Abstand ({int(dist)}px)"
+            self.move(-ux - uy * side * 0.4, -uy + ux * side * 0.4, size, 220)
+        elif random.random() < (0.85 if pressing else aggr * 0.6):
             self.s["action"] = f"Setze nach ({int(dist)}px)"
-            self.move(dx, dy, size, 180)
+            self.move(ux - uy * side * 0.3, uy + ux * side * 0.3, size, 180)
         else:
             self.s["action"] = f"Weiche seitlich aus ({int(dist)}px)"
-            side = random.choice((-1, 1))
-            self.move(-dy * side, dx * side, size, 180)
+            self.move(-uy * side, ux * side, size, 200)
+
+        # Zielpunkt mit Vorhalt (Gegnerbewegung + Geschossflugzeit + Verzögerung)
+        proj = self.tweak.get("proj") or CLASS_PROJ.get(self.brawler_class, "mid")
+        ax, ay = dx, dy
+        if tgt["age"] >= 2:
+            vx, vy = tgt["vel"][0] + my_vel[0], tgt["vel"][1] + my_vel[1]
+            if math.hypot(vx, vy) > 0.02 * w:
+                if proj == "lob":
+                    tt = LOB_TIME + LATENCY
+                else:
+                    tiles = dist / (w / TILES_ON_SCREEN)
+                    tt = LATENCY + tiles / PROJ_TILES.get(proj, 9.0)
+                ox, oy = vx * tt, vy * tt
+                cap = 0.16 * w
+                n = math.hypot(ox, oy)
+                if n > cap:
+                    ox, oy = ox * cap / n, oy * cap / n
+                ax, ay = dx + ox, dy + oy
+        power = 1.0
+        if proj == "lob":
+            power = max(0.25, min(1.0, math.hypot(ax, ay) / (want * 1.6)))
 
         if dist < want * 1.6:
-            self.shoot(dx, dy, size)
-            if self.use_super and now - self.last_super > 8:
-                self.shoot(dx, dy, size, SUPER)
+            self.shoot(ax, ay, size, ATTACK, power)
+            self._use_special(img, size, now, dist, want, my_hp, t_hp, ax, ay, power)
+
+    def _use_special(self, img, size, now, dist, want, my_hp, t_hp, ax, ay, power):
+        """Super und Gadget einsetzen, wenn sie bereit sind und die Lage passt."""
+        # Super
+        if self.use_super and now - self.last_super > 6:
+            sup = self.tweak.get("sup", "enemy")
+            ready = patch_fraction(img, SUPER, "yellow") > 0.18 or now - self.last_super > 25
+            ok = {"enemy": dist < want * 1.6,
+                  "heal": my_hp < 0.6,
+                  "dash": want * 0.9 < dist < want * 2.4 and my_hp > 0.4,
+                  "defense": my_hp < 0.5 and dist < want * 1.3}.get(sup, dist < want * 1.6)
+            if ready and ok:
+                self.shoot(ax, ay, size, SUPER, power)
                 self.last_super = now
+                self.s["action"] = "Super eingesetzt"
+        # Gadget (nur wenn im Loadout gewählt)
+        if self.gadget_kind and now - self._last_gadget > 6 and patch_fraction(img, GADGET, "green") > 0.18:
+            k = self.gadget_kind
+            ok = {"heal": my_hp < 0.55,
+                  "shield": dist < want * 1.3 and my_hp < 0.8,
+                  "speed": self._retreating or dist > want * 1.6,
+                  "damage": dist < want * 1.3}.get(k, dist < want * 1.3)
+            if ok:
+                bx, by = self.pt(GADGET, size)
+                self.adb.tap(bx, by)
+                self._last_gadget = now
+                self.s["action"] = f"Gadget eingesetzt ({k})"
 
     def loop(self):
         self.adb.connect()
@@ -1673,6 +1958,9 @@ class App(tk.Tk):
         st0 = self.cfg.get("stats") or {}
         self.stats = dict(wins=int(st0.get("wins", 0)), losses=int(st0.get("losses", 0)),
                           unknown=int(st0.get("unknown", 0)))
+        lo0 = self.cfg.get("loadouts") or {}
+        self.loadouts = {str(k): v for k, v in lo0.items() if isinstance(v, dict)}
+        self.gears = []
         self.ping_ms = None
         self._pinging = False
         self.update_info = None
@@ -1760,6 +2048,12 @@ class App(tk.Tk):
                      focuscolor=P["card"], indicatorbackground=P["input"],
                      indicatorforeground="#ffffff", upperbordercolor=P["border"],
                      lowerbordercolor=P["border"], padding=3)
+        st.configure("Card.TRadiobutton", background=P["card"], foreground=P["fg"],
+                     focuscolor=P["card"], indicatorbackground=P["input"],
+                     indicatorforeground="#ffffff", upperbordercolor=P["border"],
+                     lowerbordercolor=P["border"], padding=4)
+        st.map("Card.TRadiobutton", background=[("active", P["card"])],
+               indicatorbackground=[("selected", P["accent"]), ("!selected", P["input"])])
         st.map("Card.TCheckbutton", background=[("active", P["card"])],
                indicatorbackground=[("selected", P["accent"]), ("!selected", P["input"])],
                indicatorforeground=[("selected", "#ffffff")])
@@ -1980,6 +2274,8 @@ class App(tk.Tk):
         top = self.card(t_b)
         box, self.sel_img = self._box(top, 96)
         box.pack(side="left", padx=(0, 14))
+        ttk.Button(top, text="Loadout …", style="Accent.TButton", command=self.loadout_dialog).pack(
+            side="right", anchor="n")
         info = ttk.Frame(top, style="Card.TFrame")
         info.pack(side="left", fill="x", expand=True)
         self.sel_name = tk.StringVar(value="Kein Brawler gewählt")
@@ -1988,6 +2284,9 @@ class App(tk.Tk):
         ttk.Label(info, textvariable=self.sel_name, style="Big.TLabel").pack(anchor="w")
         ttk.Label(info, textvariable=self.sel_cls, style="CardMuted.TLabel", wraplength=380,
                   justify="left").pack(anchor="w", pady=(2, 0))
+        self.lo_txt = tk.StringVar(value="")
+        ttk.Label(info, textvariable=self.lo_txt, style="Card.TLabel", wraplength=380,
+                  justify="left").pack(anchor="w", pady=(4, 0))
         ttk.Label(info, textvariable=self.b_status, style="CardMuted.TLabel", wraplength=380,
                   justify="left").pack(anchor="w", pady=(6, 0))
 
@@ -2049,7 +2348,7 @@ class App(tk.Tk):
         group("Allgemein", [("conn", "Verbindung"), ("ping", "Ping (ADB)"), ("bot", "Bot"),
                             ("state", "Zustand"), ("ready", "Bereit")])
         group("Spiel", [("mode", "Modus"), ("brawler", "Brawler"), ("enemies", "Gegner sichtbar"),
-                        ("matches", "Matches gespielt"), ("wins", "Siege"), ("losses", "Niederlagen"),
+                        ("matches", "Matches gespielt"), ("hp", "Leben (ich / Ziel)"), ("wins", "Siege"), ("losses", "Niederlagen"),
                         ("rate", "Siegquote"), ("unk", "Ergebnis unklar"), ("time", "Laufzeit")])
         group("Details", [("action", "Letzte Aktion"), ("error", "Letzter Fehler"),
                           ("version", "Version")])
@@ -2122,21 +2421,33 @@ class App(tk.Tk):
             self.bot = Bot(self.serial.get().strip(), self.log)
             self.bot.serial_cb = lambda sv: self.after(0, lambda: self.serial.set(sv))
             self.bot.on_result = lambda r: self.after(0, lambda: self._count_result(r))
-            self.bot.brawler_class = self.brawler_class
-            self.bot.apply_mode(self.mode_var.get())
-        self.bot.adb.serial = self.serial.get().strip()
-        self.bot.range_frac = self.dist.get()
-        self.bot.use_super = self.sup.get()
+        self._sync_bot()
         return self.bot
+
+    def _loadout(self):
+        return self.loadouts.get(str(self.brawler_id), {})
+
+    def _sync_bot(self):
+        b = self.bot
+        if b is None:
+            return
+        b.brawler_class = self.brawler_class
+        b.brawler_name = self.brawler_name
+        lo = self._loadout()
+        g = lo.get("gadget") or {}
+        b.gadget_kind = gadget_kind((g.get("desc", "") + " " + g.get("name", ""))) if g.get("name") else ""
+        b.apply_mode(self.mode_var.get())
+        b.adb.serial = self.serial.get().strip()
+        b.range_frac = self.dist.get()
+        b.use_super = self.sup.get()
 
     def on_mode(self):
         name = self.mode_var.get()
-        self.dist.set(profile_for(name, self.brawler_class)[0])
+        self.dist.set(profile_for(name, self.brawler_class, self.brawler_name)[0])
         self.on_dist()
         self.sup.set(MODES[name]["super"])
         if self.bot:
-            self.bot.brawler_class = self.brawler_class
-            self.bot.apply_mode(name)
+            self._sync_bot()
         self.log("Modus: " + name)
 
     def on_dist(self, _=None):
@@ -2363,6 +2674,10 @@ class App(tk.Tk):
 
         def work():
             lst, src, err = load_brawlers()
+            try:
+                self.gears = load_gears()
+            except Exception:
+                pass
             self.after(0, lambda: self._brawlers_loaded(lst, src, err))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2573,17 +2888,143 @@ class App(tk.Tk):
             win.destroy()
         ttk.Button(f, text="Trophäen laden", style="Accent.TButton", command=go).pack(fill="x")
 
+    def loadout_dialog(self):
+        cur = next((x for x in self.brawlers if x["id"] == self.brawler_id), None)
+        if not cur:
+            messagebox.showinfo("Loadout", "Wähle zuerst einen Brawler aus.")
+            return
+        P = self.P
+        win = tk.Toplevel(self)
+        win.title(f"Loadout – {cur['name']}")
+        win.configure(bg=P["bg"])
+        win.transient(self)
+        win.geometry("640x760")
+        win.minsize(560, 560)
+        outer = ttk.Frame(win, padding=14)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text=f"Loadout: {cur['name']}", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(outer, style="Muted.TLabel", wraplength=590, justify="left", text=(
+            "Wähle, was du im Spiel ausgerüstet hast. Die App nutzt das, um Gadget und Super passend "
+            "einzusetzen. Ins Spiel einstellen musst du es selbst.")).pack(anchor="w", pady=(2, 8))
+        # scrollbarer Bereich
+        wrap = ttk.Frame(outer)
+        wrap.pack(fill="both", expand=True)
+        cv = tk.Canvas(wrap, highlightthickness=0, bg=P["bg"])
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        cv.pack(side="left", fill="both", expand=True)
+        body = ttk.Frame(cv)
+        cv.create_window((0, 0), window=body, anchor="nw", width=580)
+        body.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Enter>", lambda e: cv.bind_all("<MouseWheel>", lambda ev: cv.yview_scroll(int(-ev.delta / 120), "units")))
+        cv.bind("<Leave>", lambda e: cv.unbind_all("<MouseWheel>"))
+
+        lo = self._loadout()
+        icons, widgets = [], []
+
+        def section(title, items, var, none_text):
+            c = ttk.Frame(body, style="Card.TFrame", padding=12)
+            c.pack(fill="x", pady=(0, 10))
+            ttk.Label(c, text=title, style="H2.TLabel").pack(anchor="w", pady=(0, 6))
+            if not items:
+                ttk.Label(c, style="CardMuted.TLabel", wraplength=540, justify="left", text=(
+                    "Keine Daten gefunden. Klicke im Brawler-Reiter auf „Neu laden“ "
+                    "(Internet nötig).")).pack(anchor="w")
+                return
+            ttk.Radiobutton(c, text=none_text, value="", variable=var, style="Card.TRadiobutton").pack(anchor="w")
+            for it in items:
+                f = ttk.Frame(c, style="Card.TFrame")
+                f.pack(fill="x", pady=2)
+                rb = ttk.Radiobutton(f, text=it["name"], value=it["name"], variable=var, style="Card.TRadiobutton")
+                rb.pack(anchor="w")
+                widgets.append((rb, it))
+                if it.get("desc"):
+                    ttk.Label(f, text=it["desc"], style="CardMuted.TLabel", wraplength=520, justify="left").pack(
+                        anchor="w", padx=(26, 0))
+
+        g_var = tk.StringVar(value=(lo.get("gadget") or {}).get("name", ""))
+        s_var = tk.StringVar(value=(lo.get("star") or {}).get("name", ""))
+        section("Gadget", cur.get("gadgets", []), g_var, "Kein Gadget einsetzen")
+        section("Star Power", cur.get("star_powers", []), s_var, "Keine Auswahl")
+
+        # Gear: bis zu 2
+        gc = ttk.Frame(body, style="Card.TFrame", padding=12)
+        gc.pack(fill="x", pady=(0, 10))
+        ttk.Label(gc, text="Ausrüstung (Gear) – bis zu 2", style="H2.TLabel").pack(anchor="w", pady=(0, 6))
+        gear_vars = {}
+        have = {g["name"] for g in lo.get("gears", [])}
+        msg = tk.StringVar(value="")
+        if not self.gears:
+            ttk.Label(gc, style="CardMuted.TLabel", wraplength=540, justify="left", text=(
+                "Keine Gear-Daten gefunden. Klicke im Brawler-Reiter auf „Neu laden“ "
+                "(Internet nötig).")).pack(anchor="w")
+        for g in self.gears:
+            v = tk.BooleanVar(value=g["name"] in have)
+            gear_vars[g["name"]] = v
+
+            def toggled(name=g["name"], var=v):
+                if var.get() and sum(1 for x in gear_vars.values() if x.get()) > 2:
+                    var.set(False)
+                    msg.set("Es sind höchstens 2 Gears möglich.")
+                else:
+                    msg.set("")
+            f = ttk.Frame(gc, style="Card.TFrame")
+            f.pack(fill="x", pady=2)
+            cb = ttk.Checkbutton(f, text=g["name"], variable=v, command=toggled, style="Card.TCheckbutton")
+            cb.pack(anchor="w")
+            widgets.append((cb, g))
+            if g.get("desc"):
+                ttk.Label(f, text=g["desc"], style="CardMuted.TLabel", wraplength=520, justify="left").pack(
+                    anchor="w", padx=(26, 0))
+        ttk.Label(outer, textvariable=msg, style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
+
+        def save():
+            def pick(items, name):
+                for it in items:
+                    if it["name"] == name:
+                        return dict(name=it["name"], desc=it.get("desc", ""))
+                return None
+            entry = dict(gadget=pick(cur.get("gadgets", []), g_var.get()),
+                         star=pick(cur.get("star_powers", []), s_var.get()),
+                         gears=[dict(name=g["name"], desc=g.get("desc", "")) for g in self.gears
+                                if gear_vars.get(g["name"]) and gear_vars[g["name"]].get()])
+            self.loadouts[str(self.brawler_id)] = entry
+            self._sync_bot()
+            self._update_selection_view()
+            self._save()
+            self.log(f"✓ Loadout gespeichert: {cur['name']}")
+            win.destroy()
+        ttk.Button(outer, text="Speichern", style="Accent.TButton", command=save).pack(fill="x", pady=(8, 0))
+
+        # Symbole nachladen (falls vorhanden)
+        def load_icons():
+            for w, it in widgets:
+                path = ensure_icon(it.get("url", ""))
+                if path:
+                    self.after(0, lambda w=w, path=path: set_icon(w, path))
+
+        def set_icon(w, path):
+            try:
+                if not w.winfo_exists():
+                    return
+                img = tk.PhotoImage(file=path)
+                f = max(1, round(max(img.width(), img.height()) / 32))
+                small = img.subsample(f, f)
+                icons.append((img, small))
+                w.configure(image=small, compound="left")
+            except Exception:
+                pass
+        threading.Thread(target=load_icons, daemon=True).start()
+
     def select_brawler(self, b):
         self.brawler_id = b["id"]
         self.brawler_name = b["name"]
         self.brawler_class = b.get("cls", "")
-        rng, aggr = profile_for(self.mode_var.get(), self.brawler_class)
+        rng, aggr = profile_for(self.mode_var.get(), self.brawler_class, self.brawler_name)
         self.dist.set(rng)
         self.on_dist()
-        if self.bot:
-            self.bot.brawler_class = self.brawler_class
-            self.bot.apply_mode(self.mode_var.get())
-            self.bot.range_frac = rng
+        self._sync_bot()
         self.log(f"Brawler: {self.brawler_name} ({self.brawler_class or 'Klasse unbekannt'}) - "
                  f"Kampfdistanz {rng:.2f}, Aggressivität {aggr:.2f}")
         self._update_selection_view()
@@ -2600,7 +3041,13 @@ class App(tk.Tk):
                              + (f" · {self._tr(cur)} Trophäen" if cur and self._tr(cur) is not None else "")
                              + ". Der Bot passt Abstand und Angriffslust daran an.")
             self.ctl_name.set(self.brawler_name)
-            self.ctl_cls.set(self.brawler_class or "Klasse unbekannt")
+            lo = self._loadout()
+            parts = [x for x in (("Gadget: " + lo["gadget"]["name"]) if lo.get("gadget") else "",
+                                 ("Star Power: " + lo["star"]["name"]) if lo.get("star") else "") if x]
+            self.lo_txt.set("Loadout: " + " · ".join(parts + ([("Gear: " + ", ".join(g["name"] for g in lo["gears"]))]
+                                                              if lo.get("gears") else []))
+                            if (parts or lo.get("gears")) else "Loadout: nichts gewählt (Knopf „Loadout …“)")
+            self.ctl_cls.set((self.brawler_class or "Klasse unbekannt") + (" · " + " · ".join(parts) if parts else ""))
             imgs = self.b_images.get(self.brawler_id)
             if imgs:
                 for lbl in (self.sel_img, self.ctl_img):
@@ -2711,6 +3158,9 @@ class App(tk.Tk):
             None if self.brawler_name else P["muted"])
         put("enemies", str(s.get("enemies", 0)))
         put("matches", str(s.get("matches", 0)))
+        mh, th = s.get("my_hp"), s.get("t_hp")
+        put("hp", (f"{int(mh * 100)} %" if mh is not None else "–") + "  /  " +
+            (f"{int(th * 100)} %" if th is not None else "–"))
         w_, l_, u_ = self.stats["wins"], self.stats["losses"], self.stats["unknown"]
         rate = f"{w_ * 100 // (w_ + l_)} %" if (w_ + l_) else "–"
         put("wins", str(w_), P["ok"] if w_ else None)
@@ -2766,7 +3216,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats))
+                           stats=self.stats, loadouts=self.loadouts))
 
     def on_close(self, restart=False):
         if self.bot:

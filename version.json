@@ -1,5 +1,5 @@
 {
-  "version": "1.10.1",
+  "version": "1.11.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Echte Bilder für Rey, Ruby und Donnerfrösche."
+  "notes": "Spielverhalten: Zielen mit Vorhalt, Leben lesen (Druck/Rückzug), Verhalten pro Brawler, Super/Gadget-Einsatz. Neu: Loadout-Menü (Gadget, Star Power, Gear)."
 }
