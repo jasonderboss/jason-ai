@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.13.0"
+VERSION = "1.13.1"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1208,7 +1208,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         auto_start=True, adb_path="",
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
-                        k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="q",
+                        k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space",
                         stats=dict(wins=0, losses=0, unknown=0), learn=True)
 
 
@@ -1437,7 +1437,7 @@ def find_yellow_button(img):
 # ----------------------------------------------------------------------------
 VK_NAMES = {"space": 0x20, "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "tab": 0x09, "enter": 0x0D,
             "esc": 0x1B, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27}
-DEFAULT_KEYS = dict(k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="q")
+DEFAULT_KEYS = dict(k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space")
 STOP_KEY_VK = 0x77   # F8
 
 
@@ -1751,9 +1751,16 @@ class WinBackend:
             return
         sx, sy = self._screen(tx, ty)
         self.api.mouse_move(sx, sy)
-        self.api.mouse_button(True)
-        time.sleep(0.04)
-        self.api.mouse_button(False)
+        time.sleep(0.02)
+        vk = parse_key(self.keys.get("k_attack", "space"))
+        if vk:                                  # Angriffstaste (BlueStacks: Leertaste, Maus zielt)
+            self.api.key(vk, True)
+            time.sleep(0.05)
+            self.api.key(vk, False)
+        else:                                   # Feld leer = linke Maustaste
+            self.api.mouse_button(True)
+            time.sleep(0.04)
+            self.api.mouse_button(False)
 
     def aim_super(self, tx, ty):
         if not self.can_input():
@@ -2762,6 +2769,8 @@ class App(tk.Tk):
                           unknown=int(st0.get("unknown", 0)))
         self.control = tk.StringVar(value=self.cfg.get("control") if self.cfg.get("control") in ("adb", "win") else "adb")
         self.keyvars = {k: tk.StringVar(value=self.cfg.get(k) or DEFAULT_KEYS[k]) for k in DEFAULT_KEYS}
+        if "k_attack" not in self.cfg and self.keyvars["k_gadget"].get() == "q":   # alte Standardwerte (1.12/1.13)
+            self.keyvars["k_gadget"].set("f")
         cr = self.cfg.get("crop") or [0, 0, 0, 0]
         self.cropvars = [tk.StringVar(value=str(cr[i] if i < len(cr) else 0)) for i in range(4)]
         lo0 = self.cfg.get("loadouts") or {}
@@ -3253,14 +3262,14 @@ class App(tk.Tk):
         g = ttk.Frame(c2, style="Card.TFrame")
         g.pack(fill="x")
         names = [("k_up", "Hoch"), ("k_left", "Links"), ("k_down", "Runter"), ("k_right", "Rechts"),
-                 ("k_super", "Super"), ("k_gadget", "Gadget")]
+                 ("k_super", "Super"), ("k_gadget", "Gadget"), ("k_attack", "Angriff")]
         for i, (k, label) in enumerate(names):
             r, c = divmod(i, 3)
             ttk.Label(g, text=label, style="Card.TLabel").grid(row=r, column=c * 2, sticky="w", padx=(0, 6), pady=3)
             ttk.Entry(g, textvariable=self.keyvars[k], width=7).grid(row=r, column=c * 2 + 1, padx=(0, 18), pady=3)
             self.keyvars[k].trace_add("write", lambda *a: self.after_idle(self._sync_bot))
         ttk.Label(c2, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Angriff = linke Maustaste, gezielt wird mit dem Mauszeiger. Die Tasten müssen zu "
+            "Gezielt wird mit dem Mauszeiger, geschossen mit der Angriffstaste (Feld leer = linke Maustaste). Die Tasten müssen zu "
             "deiner BlueStacks-Steuerung für Brawl Stars passen (Tastatur-Symbol in BlueStacks). "
             "Erlaubt: ein Buchstabe oder eine Zahl, space, shift, ctrl, alt, tab, F1–F12."
             )).pack(anchor="w", pady=(8, 0))

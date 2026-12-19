@@ -1,5 +1,5 @@
 {
-  "version": "1.13.0",
+  "version": "1.13.1",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neu: Gehirn - die KI wertet jedes Match aus (Schaden, Besiegt-Werden, Ergebnis), probiert pro Brawler kleine Änderungen aus und behält, was besser funktioniert. Neuer Reiter Gehirn."
+  "notes": "Tastenbelegung an BlueStacks angepasst: Angriff = Leertaste, Gadget = F. Neues Feld Angriff in den Einstellungen."
 }
