@@ -1,5 +1,5 @@
 {
-  "version": "1.13.5",
+  "version": "1.14.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Showdown: der Bot erkennt das Gift (blassgrüne Wolken), läuft nicht hinein und läuft heraus, wenn er schon drin ist."
+  "notes": "Neu: Fehler-Aufnahme mit ZIP-Paket (Einstellungen > Fehlersuche), Erkennung von Wänden durch Messung der Bildverschiebung (gleitet seitlich), ruhigere Bewegung, gemessenes Lauftempo pro Brawler."
 }

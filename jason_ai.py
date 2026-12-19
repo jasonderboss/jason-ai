@@ -10,6 +10,7 @@ Neu in 1.1:
 
 Alle Positionen sind Bruchteile der Bildschirmgröße (Querformat, z. B. 1920x1080).
 """
+import collections
 import json
 import math
 import os
@@ -28,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.13.5"
+VERSION = "1.14.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1209,7 +1210,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
                         k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift",
-                        stats=dict(wins=0, losses=0, unknown=0), learn=True)
+                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True)
 
 
 def load_settings():
@@ -2208,6 +2209,111 @@ class Brain:
 
 BRAIN = Brain()
 
+# ----------------------------------------------------------------------------
+# Bewegungsmessung, Aufnahme von Fehlern
+# ----------------------------------------------------------------------------
+REC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aufnahmen")
+LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "protokoll.txt")
+SHRINK = 4          # Verkleinerung für die Bewegungsmessung
+
+
+def small_gray(img, me=None):
+    """Kleines Graubild nur aus der Bildmitte (ohne Knöpfe, Joystick und Listen am Rand)."""
+    h, w = img.shape[:2]
+    x0, x1, y0, y1 = int(0.20 * w), int(0.80 * w), int(0.12 * h), int(0.76 * h)
+    g = cv2.resize(img[y0:y1, x0:x1], ((x1 - x0) // SHRINK, (y1 - y0) // SHRINK), interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
+
+
+def estimate_shift(prev, cur):
+    """Wie weit hat sich der Hintergrund verschoben (in kleinen Pixeln)? Es werden zwei Ausschnitte links
+    und rechts von der Figur im nächsten Bild gesucht. Gibt (sx, sy, Verlässlichkeit 0..1)."""
+    hh, ww = prev.shape[:2]
+    best = (0, 0, 0.0)
+    for fx0, fx1 in ((0.12, 0.40), (0.60, 0.88)):
+        x0, x1, y0, y1 = int(fx0 * ww), int(fx1 * ww), int(0.18 * hh), int(0.82 * hh)
+        t = prev[y0:y1, x0:x1]
+        if t.std() < 4:                                  # fast einfarbig: nicht messbar
+            continue
+        r = cv2.matchTemplate(cur, t, cv2.TM_CCOEFF_NORMED)
+        _, mv, _, loc = cv2.minMaxLoc(r)
+        if mv > best[2]:
+            best = (loc[0] - x0, loc[1] - y0, float(mv))
+    return best
+
+
+class Recorder:
+    """Merkt sich die letzten Bilder und speichert sie bei Fehlern (besiegt, viel Schaden, festgefahren)."""
+
+    def __init__(self):
+        self.buf = collections.deque(maxlen=16)
+        self.last_add = 0.0
+        self.last_save = {}
+        self.enabled = True
+
+    def add(self, img, meta, now):
+        if not self.enabled or now - self.last_add < 0.25:
+            return
+        self.last_add = now
+        h, w = img.shape[:2]
+        sm = cv2.resize(img, (640, max(1, int(640 * h / w))), interpolation=cv2.INTER_AREA)
+        ok, b = cv2.imencode(".jpg", sm, [cv2.IMWRITE_JPEG_QUALITY, 55])
+        if ok:
+            self.buf.append((b.tobytes(), dict(meta, t=round(now, 2))))
+
+    def save(self, reason, now, extra=None):
+        if not self.enabled or not self.buf or now - self.last_save.get(reason, -999) < 20:
+            return None
+        self.last_save[reason] = now
+        try:
+            d = os.path.join(REC_DIR, time.strftime("%Y%m%d_%H%M%S") + "_" + reason)
+            os.makedirs(d, exist_ok=True)
+            meta = []
+            for i, (jpg, m) in enumerate(list(self.buf)):
+                with open(os.path.join(d, f"{i:02d}.jpg"), "wb") as f:
+                    f.write(jpg)
+                meta.append(dict(m, bild=f"{i:02d}.jpg"))
+            with open(os.path.join(d, "info.json"), "w", encoding="utf-8") as f:
+                json.dump(dict(grund=reason, extra=extra or {}, bilder=meta), f, ensure_ascii=False, indent=1)
+            dirs = sorted(x for x in os.listdir(REC_DIR) if os.path.isdir(os.path.join(REC_DIR, x)))
+            for old in dirs[:-40]:
+                shutil.rmtree(os.path.join(REC_DIR, old), ignore_errors=True)
+            return os.path.basename(d)
+        except Exception:
+            return None
+
+
+def make_error_package(dest):
+    """Packt die neuesten Aufnahmen, das Protokoll und das Gehirn in eine ZIP-Datei."""
+    import zipfile
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+        if os.path.exists(LOG_FILE):
+            try:
+                with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+                    z.writestr("protokoll.txt", "".join(f.readlines()[-400:]))
+            except Exception:
+                pass
+        if os.path.exists(BRAIN_FILE):
+            z.write(BRAIN_FILE, "gehirn.json")
+        try:
+            cfg = {k: v for k, v in load_settings().items()
+                   if k in ("mode", "range", "super", "control", "crop", "brawler_name", "brawler_class",
+                            "k_up", "k_left", "k_down", "k_right", "k_super", "k_gadget", "k_attack", "k_hyper")}
+            z.writestr("einstellungen.json", json.dumps(cfg, ensure_ascii=False, indent=1))
+        except Exception:
+            pass
+        if os.path.isdir(REC_DIR):
+            dirs = sorted(x for x in os.listdir(REC_DIR) if os.path.isdir(os.path.join(REC_DIR, x)))[-15:]
+            for dname in dirs:
+                for fn in os.listdir(os.path.join(REC_DIR, dname)):
+                    z.write(os.path.join(REC_DIR, dname, fn), f"aufnahmen/{dname}/{fn}")
+        rd = RESULT_DIR
+        if os.path.isdir(rd):
+            for fn in sorted(os.listdir(rd))[-6:]:
+                z.write(os.path.join(rd, fn), f"ergebnisbilder/{fn}")
+    return dest
+
+
 
 class Bot:
     def __init__(self, serial, log):
@@ -2253,6 +2359,17 @@ class Bot:
         self._last_hyper = 0.0
         self._gas = None
         self._gas_log = 0.0
+        self.rec = Recorder()
+        self.record = True
+        self._last_img = None
+        self._prev_gray = None
+        self._prev_cmd = None
+        self._blocked = None            # (ux, uy, bis_wann): in diese Richtung geht es nicht weiter
+        self._blk_n = 0
+        self._slide_side = 1
+        self._spd_samples = []
+        self._mode = (True, 0.0)
+        self._dmg = collections.deque(maxlen=30)
         self._dt = 0.0                  # gemessene Dauer eines Durchlaufs (geglättet)
         # Status für die Anzeige
         self.s = dict(connected=None, state="–", enemies=0, matches=0,
@@ -2277,6 +2394,12 @@ class Bot:
         self._me_maxw = 0.0
         self._retreating = False
         self._gas = None
+        self._prev_gray = None
+        self._prev_cmd = None
+        self._blocked = None
+        self._blk_n = 0
+        self._spd_samples = []
+        self._dmg.clear()
         self._m = self._new_metrics()
         self._prev_hp = None
         self._last_hp = {}
@@ -2303,6 +2426,15 @@ class Bot:
         m["dur"] = dur
         try:
             name = self.brawler_name or "Unbekannt"
+            if len(self._spd_samples) >= 20:                   # gemessenes Lauftempo festhalten
+                sm = sorted(self._spd_samples)
+                top = sm[len(sm) // 2:]
+                val = top[len(top) // 2]
+                if 0.04 <= val <= 0.2:
+                    e0 = self.brain.entry(name)
+                    e0["spd"] = round(0.7 * e0["spd"] + 0.3 * val, 4) if e0.get("spd") else round(val, 4)
+            if res == "loss":
+                self._clip("niederlage")
             lessons = self.brain.end(name, res, m)
             self.log(f"🧠 Match ausgewertet: {({'win':'Sieg','loss':'Niederlage'}).get(res,'unklar')} | "
                      f"Schaden gemacht {m['dealt']:.1f}, kassiert {m['taken']:.1f}, besiegt {m['deaths']}x")
@@ -2384,25 +2516,102 @@ class Bot:
         return bool(getattr(self.adb, "direct", False))
 
     def move(self, dx, dy, size, ms=250):
+        now = time.time()
         n = math.hypot(dx, dy) or 1
+        ux, uy = dx / n, dy / n
+        urgent = False
         g = self._gas
         if g and (g["inside"] or g["strength"] > 0.15):      # Gift meiden
-            ux, uy = dx / n, dy / n
             if g["inside"]:
-                ux, uy = g["ax"] or g["gax"], g["ay"] or g["gay"]
+                ux, uy = (g["ax"] or g["gax"]), (g["ay"] or g["gay"])
+                urgent = True
             else:
                 k = 2.0 * g["strength"]
                 ux, uy = ux + g["ax"] * k, uy + g["ay"] * k
-            dx, dy = ux, uy
-            n = math.hypot(dx, dy) or 1
-        self._mv = (dx / n, dy / n, time.time())
+            m = math.hypot(ux, uy) or 1.0
+            ux, uy = ux / m, uy / m
+        pc = self._prev_cmd                                  # Glättung: nicht jedes Bild die Richtung wechseln
+        if self.direct and not urgent and pc and now - pc[2] < 0.4:
+            sx_, sy_ = 0.5 * ux + 0.5 * pc[0], 0.5 * uy + 0.5 * pc[1]
+            m = math.hypot(sx_, sy_)
+            if m > 0.25:
+                ux, uy = sx_ / m, sy_ / m
+        bl = self._blocked                                    # Wand voraus: seitlich daran entlang gleiten
+        if bl and now < bl[2]:
+            dot = ux * bl[0] + uy * bl[1]
+            if dot > 0.3:
+                vx, vy = ux - dot * bl[0], uy - dot * bl[1]
+                if math.hypot(vx, vy) < 0.35:
+                    vx, vy = -bl[1] * self._slide_side, bl[0] * self._slide_side
+                m = math.hypot(vx, vy) or 1.0
+                ux, uy = vx / m, vy / m
+        self._mv = (ux, uy, now)
+        self._prev_cmd = (ux, uy, now)
         self._moved = True
         if self.direct:
-            self.adb.set_move(dx / n, dy / n)
+            self.adb.set_move(ux, uy)
             return
         jx, jy = self.pt(JOYSTICK, size)
         r = JOY_RADIUS * size[0]
-        self.adb.swipe(jx, jy, jx + dx / n * r, jy + dy / n * r, ms)
+        self.adb.swipe(jx, jy, jx + ux * r, jy + uy * r, ms)
+
+    def _speed(self, w):
+        """Lauftempo in Pixel pro Sekunde: gemessen (wenn schon bekannt), sonst geschätzt."""
+        try:
+            e = self.brain.data["brawlers"].get(self.brawler_name or "Unbekannt")
+            if e and e.get("spd"):
+                return float(e["spd"]) * w
+        except Exception:
+            pass
+        return SPEED_FRAC.get(self.tweak.get("spd", "normal"), 0.105) * w
+
+    def _motion(self, img, now, w):
+        """Misst per Bildverschiebung, ob die Figur wirklich läuft. Läuft sie nicht, obwohl sie soll,
+        steckt sie an einer Wand fest: dann gleitet der Bot seitlich daran entlang."""
+        gray = small_gray(img)
+        prev, self._prev_gray = self._prev_gray, (gray, now)
+        cmd = self._prev_cmd
+        if prev is None or cmd is None or prev[0].shape != gray.shape:
+            self._blk_n = 0
+            return
+        dt = now - prev[1]
+        if dt < 0.03 or dt > 0.6 or cmd[2] < prev[1] - 0.05 or now - cmd[2] > 0.7:
+            self._blk_n = 0
+            return
+        sx, sy, resp = estimate_shift(prev[0], gray)
+        if resp < 0.5:
+            self._blk_n = 0
+            return
+        mvx, mvy = -sx * float(SHRINK), -sy * float(SHRINK)                      # Bild läuft entgegengesetzt zur Figur
+        along = mvx * cmd[0] + mvy * cmd[1]
+        exp = self._speed(w) * dt
+        if along < 0.25 * exp:
+            self._blk_n += 1
+        else:
+            self._blk_n = 0
+            self._spd_samples.append(min(0.25, math.hypot(mvx, mvy) / dt / w))
+            self._spd_samples = self._spd_samples[-300:]
+        if self._blk_n >= 3:
+            self._blk_n = 0
+            if self._blocked and now - self._blocked[3] < 2.0:
+                self._slide_side = -self._slide_side
+            self._blocked = (cmd[0], cmd[1], now + 1.2, now)
+            self.s["action"] = "Wand voraus - gleite seitlich"
+            self._clip("festgefahren")
+
+    def _clip(self, reason, extra=None):
+        if not self.record:
+            return None
+        name = self.rec.save(reason, time.time(), extra)
+        if name:
+            self.log(f"🎥 Aufnahme gespeichert: {name}")
+        return name
+
+    def _chase(self, now, p):
+        """Entscheidung 'nachsetzen oder ausweichen' für ein paar Zehntelsekunden beibehalten."""
+        if now > self._mode[1]:
+            self._mode = (random.random() < p, now + random.uniform(0.4, 0.8))
+        return self._mode[0]
 
     def shoot(self, dx, dy, size, button=ATTACK, power=1.0):
         if button == ATTACK:
@@ -2535,6 +2744,13 @@ class Bot:
                     time.sleep(0.4)
                     return
             self._step_inner()
+            if self._in_match and self.record and self._last_img is not None:
+                self.rec.enabled = True
+                self.rec.add(self._last_img, dict(
+                    aktion=self.s.get("action"), hp=None if self.s.get("my_hp") is None else round(self.s["my_hp"], 2),
+                    ziel_hp=None if self.s.get("t_hp") is None else round(self.s["t_hp"], 2),
+                    gegner=self.s.get("enemies"), gift=bool(self._gas), wand=bool(self._blocked and time.time() < self._blocked[2]),
+                    tempo=round(self.s.get("fps") or 0, 1), brawler=self.brawler_name), time.time())
         finally:
             if self.direct and not self._moved:
                 try:
@@ -2550,6 +2766,7 @@ class Bot:
             time.sleep(1)
             return
         self.s["connected"] = True
+        self._last_img = img
         h, w = img.shape[:2]
         size = (w, h)
         now = time.time()
@@ -2586,6 +2803,7 @@ class Bot:
             if self._in_match and self._bar_lost is None:
                 self._bar_lost = now
             self._in_match = False
+            self._prev_gray = None
             if self._match_first is not None and now - self._last_match_frame < 8:
                 self._vote(img)
             self.s["state"] = "Suche/Laden"
@@ -2619,6 +2837,7 @@ class Bot:
                 self._m["deaths"] += 1
                 self._prev_hp = None
                 self._retreating = False
+                self._clip("besiegt")
             self._bar_lost = None
         greens = find_bars_w(img, "green")
         reds = find_bars_w(img, "red")
@@ -2637,6 +2856,10 @@ class Bot:
         self.s["my_hp"] = my_hp
 
         try:
+            self._motion(img, now, w)
+        except Exception:
+            self._prev_gray = None
+        try:
             self._gas = find_gas(img, (mx, my))
         except Exception:
             self._gas = None
@@ -2652,6 +2875,9 @@ class Bot:
             self._m["contact"] += 1
         if self._prev_hp is not None and my_hp < self._prev_hp - 0.02:
             self._m["taken"] += self._prev_hp - my_hp
+            self._dmg.append((now, self._prev_hp - my_hp))
+            if sum(d for t_, d in self._dmg if now - t_ < 2.5) > 0.4:
+                self._clip("viel_schaden", dict(hp=round(my_hp, 2)))
         self._prev_hp = my_hp
         for t in tracks:
             ph = self._last_hp.get(t["id"])
@@ -2684,7 +2910,7 @@ class Bot:
         n_close = sum(1 for t in tracks if math.hypot(*t["pos"]) < want * 1.6)
 
         # Eigene Bewegung (für die Vorhersage) und Lauftempo
-        spd = SPEED_FRAC.get(self.tweak.get("spd", "normal"), 0.105) * w
+        spd = self._speed(w)
         mv = self._mv
         my_vel = (mv[0] * spd, mv[1] * spd) if now - mv[2] < 0.5 else (0.0, 0.0)
 
@@ -2717,7 +2943,7 @@ class Bot:
         elif dist < band * 0.6:
             self.s["action"] = f"Halte Abstand ({int(dist)}px)"
             self.move(-ux - uy * side * 0.4, -uy + ux * side * 0.4, size, 220)
-        elif random.random() < (0.85 if pressing else aggr * 0.6):
+        elif self._chase(now, 0.85 if pressing else aggr * 0.6):
             self.s["action"] = f"Setze nach ({int(dist)}px)"
             self.move(ux - uy * side * 0.3, uy + ux * side * 0.3, size, 180)
         else:
@@ -2874,6 +3100,12 @@ class App(tk.Tk):
         self._pinging = False
         self.update_info = None
         self.learn = tk.BooleanVar(value=bool(self.cfg.get("learn", True)))
+        self.record = tk.BooleanVar(value=bool(self.cfg.get("record", True)))
+        try:
+            if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 1_000_000:
+                os.remove(LOG_FILE)
+        except Exception:
+            pass
         self.sup = tk.BooleanVar(value=self.cfg["super"])
         self.update_url = tk.StringVar(value=self.cfg["update_url"])
         self.auto_update = tk.BooleanVar(value=self.cfg["auto_update"])
@@ -3345,9 +3577,8 @@ class App(tk.Tk):
                         value="win", variable=self.control, style="Card.TRadiobutton",
                         command=self.on_control).pack(anchor="w")
         ttk.Label(c1, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Bild direkt vom BlueStacks-Fenster, Laufen und Zielen gleichzeitig. Das Fenster muss "
-            "sichtbar im Vordergrund sein. Solange der Bot läuft, gehören Maus und Tastatur dem Bot. "
-            "Zum Stoppen F8 drücken.")).pack(anchor="w", padx=(26, 0), pady=(0, 8))
+            "Laufen und Zielen gleichzeitig. BlueStacks muss sichtbar im Vordergrund sein, Maus und "
+            "Tastatur gehören dem Bot. Stoppen mit F8.")).pack(anchor="w", padx=(26, 0), pady=(0, 6))
         ttk.Radiobutton(c1, text="ADB (wie bisher) – langsamer, aber im Hintergrund",
                         value="adb", variable=self.control, style="Card.TRadiobutton",
                         command=self.on_control).pack(anchor="w")
@@ -3364,16 +3595,23 @@ class App(tk.Tk):
             ttk.Entry(g, textvariable=self.keyvars[k], width=7).grid(row=r, column=c * 2 + 1, padx=(0, 18), pady=3)
             self.keyvars[k].trace_add("write", lambda *a: self.after_idle(self._sync_bot))
         ttk.Label(c2, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Gezielt wird mit dem Mauszeiger, geschossen mit der Angriffstaste (Feld leer = linke Maustaste). Die Tasten müssen zu "
-            "deiner BlueStacks-Steuerung für Brawl Stars passen (Tastatur-Symbol in BlueStacks). "
-            "Erlaubt: ein Buchstabe oder eine Zahl, space, shift, ctrl, alt, tab, F1–F12. Mehrere Tasten zusammen mit +, z. B. shift+e."
-            )).pack(anchor="w", pady=(8, 0))
+            "Muss zur BlueStacks-Steuerung passen. Gezielt wird mit der Maus. Angriff leer = linke Maustaste. "
+            "Erlaubt: Buchstabe, Zahl, space, shift, ctrl, alt, tab, F1–F12, Kombination mit +."
+            )).pack(anchor="w", pady=(6, 0))
+
+        c4 = self.card(t, "Fehlersuche")
+        ttk.Checkbutton(c4, text="Bei Fehlern Bildfolgen aufnehmen (besiegt, viel Schaden, festgefahren)",
+                        variable=self.record, style="Card.TCheckbutton",
+                        command=lambda: self._sync_bot()).pack(anchor="w")
+        ttk.Label(c4, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Speichert die Sekunden vor dem Fehler (kleine Bilder, höchstens 40 Aufnahmen). Das Paket enthält "
+            "keinen API-Schlüssel.")).pack(anchor="w", pady=(4, 6))
+        ttk.Button(c4, text="Fehler-Paket erstellen (ZIP)", style="Accent.TButton",
+                   command=self.error_package).pack(fill="x")
 
         c3 = self.card(t, "BlueStacks-Fenster")
         ttk.Label(c3, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Das Spielbild wird automatisch gefunden. Falls Ränder mitgenommen werden, kannst du "
-            "hier Pixel abschneiden. Mit „Fenster testen“ siehst du, was der Bot sieht "
-            "(Datei fenster_test.png).")).pack(anchor="w", pady=(0, 8))
+            "Ränder abschneiden (Pixel). „Fenster testen“ speichert fenster_test.png.")).pack(anchor="w", pady=(0, 6))
         row = ttk.Frame(c3, style="Card.TFrame")
         row.pack(fill="x")
         for i, label in enumerate(("Links", "Oben", "Rechts", "Unten")):
@@ -3382,6 +3620,21 @@ class App(tk.Tk):
             self.cropvars[i].trace_add("write", lambda *a: self.after_idle(self._sync_bot))
         ttk.Button(c3, text="Fenster testen", style="Accent.TButton", command=self.window_test).pack(
             fill="x", pady=(10, 0))
+
+    def error_package(self):
+        dest = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fehlerpaket.zip")
+        try:
+            make_error_package(dest)
+            size = os.path.getsize(dest) / 1e6
+            self.log(f"✓ Fehler-Paket erstellt: fehlerpaket.zip ({size:.1f} MB)")
+            messagebox.showinfo("Fehler-Paket", f"Fertig: fehlerpaket.zip ({size:.1f} MB).\n"
+                                "Der Ordner öffnet sich. Zieh die Datei in den Chat mit Claude.")
+            try:
+                subprocess.Popen(["explorer", "/select,", dest])
+            except Exception:
+                pass
+        except Exception as e:
+            self.log(f"✗ Fehler-Paket fehlgeschlagen: {e}")
 
     def on_control(self):
         if self.control.get() == "win":
@@ -3451,6 +3704,12 @@ class App(tk.Tk):
         tag = "ok" if msg.startswith("✓") or msg.startswith("Bereit!") else \
               "err" if msg.startswith("✗") or "Fehler" in msg or "Nicht bereit" in msg else "info"
 
+        try:
+            with open(LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%d.%m. %H:%M:%S  ") + msg + "\n")
+        except Exception:
+            pass
+
         def _w():
             self.logbox.configure(state="normal")
             self.logbox.insert("end", time.strftime("%H:%M:%S  "), "time")
@@ -3501,6 +3760,8 @@ class App(tk.Tk):
         b.range_frac = self.dist.get()
         b.use_super = self.sup.get()
         b.learn = self.learn.get()
+        b.record = self.record.get()
+        b.rec.enabled = b.record
 
     def on_mode(self):
         name = self.mode_var.get()
@@ -4298,7 +4559,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(),
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(),
                            crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
