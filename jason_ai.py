@@ -30,7 +30,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.45.0"
+VERSION = "1.46.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -3032,7 +3032,14 @@ def match_score(result, m):
     dealt, taken = float(m.get("dealt", 0)), float(m.get("taken", 0))
     eff = dealt / (dealt + taken + 0.2)
     surv = 1.0 - min(int(m.get("deaths", 0)), 3) / 3.0
-    return round(0.4 * base + 0.4 * eff + 0.2 * surv, 4)
+    td = m.get("tdelta")                                     # Trophäenänderung = grobe Platzierung (Showdown: -/+ je nach Rang)
+    if td is not None:
+        plc = (max(-10.0, min(10.0, float(td))) + 10.0) / 20.0
+    else:
+        plc = base
+    alive = min(float(m.get("dur", 0)), 200.0) / 200.0        # wie lange durchgehalten
+    cub = min(int(m.get("cubes", 0)), 8) / 8.0                # eingesammelte Power-Würfel
+    return round(0.25 * base + 0.20 * plc + 0.25 * eff + 0.10 * surv + 0.10 * alive + 0.10 * cub, 4)
 
 
 class Brain:
@@ -3299,8 +3306,11 @@ class Brain:
             pl.append(dict(b=name, r=1 if result == "win" else 0 if result == "loss" else None, w=plays[-60:]))
             self.data["plays"] = pl[-40:]
             if result in ("win", "loss"):                         # Ergebnis nachträglich auf die letzten Züge verteilen
+                mag = 0.15
+                if m.get("tdelta") is not None:                   # große Trophäenänderung = deutlicheres Signal
+                    mag = max(0.1, min(0.45, 0.1 + abs(float(m["tdelta"])) * 0.035))
                 for st_, a_, _r in plays[-3:]:
-                    self.tact_update(name, st_, a_, 0.15 if result == "win" else -0.15)
+                    self.tact_update(name, st_, a_, mag if result == "win" else -mag)
         mk = self.data.setdefault("mistakes", {})
         for kind in (m.get("mk") or []):
             mk[kind] = mk.get(kind, 0) + 1
@@ -3308,7 +3318,8 @@ class Brain:
         hist.append(dict(t=int(time.time()), b=name, r=1 if result == "win" else 0 if result == "loss" else None,
                          s=round(float(score), 3), d=round(float(m.get("dealt", 0)), 3),
                          k=round(float(m.get("taken", 0)), 3), x=int(m.get("deaths", 0)),
-                         st=list(m.get("st") or []), mk=list(m.get("mk") or [])))
+                         st=list(m.get("st") or []), mk=list(m.get("mk") or []),
+                         c=int(m.get("cubes", 0)), du=int(m.get("dur", 0)), td=m.get("tdelta")))
         self.data["history"] = hist[-400:]
         old_leader = e["leader"]
         if act["kind"] == "cand":
@@ -3950,7 +3961,7 @@ class Bot:
 
     @staticmethod
     def _new_metrics():
-        return dict(dealt=0.0, taken=0.0, deaths=0, shots=0, frames=0, contact=0, plays=[], mk=[], st=[0, 0, 0, 0])
+        return dict(dealt=0.0, taken=0.0, deaths=0, shots=0, frames=0, contact=0, plays=[], mk=[], st=[0, 0, 0, 0], cubes=0)
 
     def _reset_match(self):
         self.last_super = time.time()
@@ -4024,9 +4035,13 @@ class Bot:
                     e0["spd"] = round(0.7 * e0["spd"] + 0.3 * val, 4) if e0.get("spd") else round(val, 4)
             if res == "loss" and snap.get("act") is None:
                 self._clip("niederlage")
+            td, self._tdelta = getattr(self, "_tdelta", None), None
+            if td is not None:
+                m["tdelta"] = td
             lessons = self.brain.end(name, res, m, snap.get("act"))
+            extra = f", Würfel {m.get('cubes', 0)}, Dauer {int(dur)} s" + (f", Trophäen {td:+d}" if td is not None else "")
             self.log(f"🧠 Match ausgewertet: {({'win':'Sieg','loss':'Niederlage'}).get(res,'unklar')} | "
-                     f"Schaden gemacht {m['dealt']:.1f}, kassiert {m['taken']:.1f}, besiegt {m['deaths']}x")
+                     f"Schaden gemacht {m['dealt']:.1f}, kassiert {m['taken']:.1f}, besiegt {m['deaths']}x{extra}")
             for t in lessons:
                 self.log("🧠 Gelernt: " + t)
         except Exception as e:
@@ -4134,7 +4149,8 @@ class Bot:
         dd = m["dealt"] - tw["m0"][0]
         tk = m["taken"] - tw["m0"][1]
         dth = m["deaths"] - tw["m0"][2]
-        r = max(-1.5, min(1.5, dd - 1.2 * tk - 0.5 * dth))
+        cb = m.get("cubes", 0) - (tw["m0"][3] if len(tw["m0"]) > 3 else m.get("cubes", 0))
+        r = max(-1.5, min(1.5, dd - 1.2 * tk - 0.5 * dth + 0.25 * cb))
         try:
             self.brain.tact_update(tw["name"], tw["s"], tw["a"], r, tw.get("mode"), tw.get("style"))
         except Exception:
@@ -4166,7 +4182,7 @@ class Bot:
             a = self.brain.tact_choose(name, st, allowed, mode=self.mode, style=style)
         except Exception:
             a = 0
-        self._tw = dict(t=now, s=st, a=a, name=name, mode=self.mode, style=style, m0=(self._m["dealt"], self._m["taken"], self._m["deaths"]))
+        self._tw = dict(t=now, s=st, a=a, name=name, mode=self.mode, style=style, m0=(self._m["dealt"], self._m["taken"], self._m["deaths"], self._m.get("cubes", 0)))
         self._m["st"][a] += 1
         return a
 
@@ -4228,6 +4244,11 @@ class Bot:
             return False
         d, rx, ry, wx, wy = best
         gl = self._cube_goal
+        if gl is not None and d < 0.035 * w and math.hypot(wx - gl[0], wy - gl[1]) < 0.06 * w:
+            self._m["cubes"] = self._m.get("cubes", 0) + 1       # Würfel erreicht: zählt als eingesammelt
+            self._cube_skip.append((wx, wy, now + 6.0))
+            self._cube_goal = None
+            return False
         if gl is None or math.hypot(wx - gl[0], wy - gl[1]) > 0.06 * w:
             self._cube_goal = [wx, wy, now, d]
         else:
@@ -6834,6 +6855,7 @@ class App(tk.Tk):
                         self.log("Trophäen nicht abrufbar - nutze die Bilderkennung für dieses Match")
                 else:
                     self.log(f"Trophäen {base} → {new} ({new - base:+d}) → {'Sieg' if res == 'win' else 'Niederlage'}")
+                    self.bot._tdelta = new - base
                     self._tbase[bid] = new
                 if got and new is not None:
                     self._tbase[bid] = new

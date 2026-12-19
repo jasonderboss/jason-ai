@@ -1,5 +1,5 @@
 {
-  "version": "1.45.0",
+  "version": "1.46.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Der Bot nimmt Power-Würfel jetzt auch mit, wenn ein Gegner noch weit weg ist. Nahkämpfer wie Mortis setzen dem Gegner konsequenter nach."
+  "notes": "Besseres Lernsignal: Der Bot bewertet jedes Match jetzt auch nach Power-Würfeln, Überlebenszeit und Platzierung (über die Trophäenänderung). Große Trophäenänderungen zählen stärker."
 }
