@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -217,16 +217,25 @@ def fetch_trophies(tag, key, use_proxy=True):
     tag = clean_tag(tag)
     if len(tag) < 3:
         return {}, "Der Spielertag ist ungültig (Beispiel: #2PP)."
-    if not key.strip():
+    key = re.sub(r"\s+", "", key)          # Zeilenumbrüche aus dem Kopieren entfernen
+    if not key:
         return {}, "Der API-Schlüssel fehlt."
     url = (BS_PROXY if use_proxy else BS_API).format(tag=tag)
     try:
-        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key.strip(),
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key,
                                                    "Accept": "application/json",
                                                    "User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=20) as r:
             data = json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")[:300]
+            info = json.loads(body)
+            detail = f"{info.get('reason', '')}: {info.get('message', '')}".strip(": ")
+        except Exception:
+            detail = ""
+        if detail:
+            return {}, f"Fehler {e.code} von Supercell: {detail} (Schlüssel-Länge: {len(key)} Zeichen)"
         if e.code in (401, 403):
             return {}, ("Schlüssel abgelehnt (Fehler %d). Der Schlüssel muss für die IP-Adresse %s erstellt "
                         "sein, wenn du den Proxy nutzt." % (e.code, PROXY_IP) if use_proxy else
