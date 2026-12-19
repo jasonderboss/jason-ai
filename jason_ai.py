@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.29.0"
+VERSION = "1.30.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -318,6 +318,8 @@ WISSEN_MECHANIK.extend([
         "Unregelmäßig laufen: Wer in festem Rhythmus links-rechts läuft, wird vorhergesagt. Gelegentlich stehenbleiben oder die Richtung früher wechseln.",
         "Gegen schnelle Geschosse hilft nur Deckung oder Abstand. Gegen langsame Geschosse und Wurfgeschosse hilft Bewegung.",
         "Gegen Wurfgeschosse zeigt ein Kreis auf dem Boden, wohin sie fallen. Den Kreis verlassen, bevor das Geschoss landet.",
+        "Wegwahl der KI: Aus 16 Richtungen nimmt sie die, die zur Absicht passt, aber nicht in andere Gegner, nicht in Gegnergruppen und nicht in Wände läuft, die sie sich gemerkt hat. Die bisherige Richtung wird bevorzugt, damit sie nicht zittert.",
+        "Ausweichen zur sicheren Seite: Beim Seitwärtslaufen wählt sie meist die Seite, auf der weniger Gegner und Wände sind.",
         "Super-Geschosse und Dashs der Gegner sind meist gut zu erkennen. Dagegen nicht in einer Reihe laufen, sondern seitlich ausweichen.",
     ]),
     ("Super klug einsetzen", [
@@ -3330,6 +3332,10 @@ class Bot:
         self._tw = None                 # laufendes Taktik-Fenster
         self._ctx = []                  # Lage der letzten Sekunden (für die Fehleranalyse)
         self._cam = (0.0, 0.0)          # zurückgelegter Weg der eigenen Figur in dieser Runde (Pixel)
+        self._walls = []                # gemerkte Hindernisse (Welt-X, Welt-Y, Zeit)
+        self._w_last = None
+        self._threats = []              # Gegner dieses Bildes für die Wegwahl
+        self._steer_on = True
         self._prev_me = None
         self._lock_id = None
         self._shot_id = None
@@ -3375,6 +3381,7 @@ class Bot:
         self._blk_n = 0
         self._spd_samples = []
         self._cam = (0.0, 0.0)
+        self._walls = []
         self._prev_me = None
         self._lock_id = None
         self._shot_id = None
@@ -3610,6 +3617,57 @@ class Bot:
         self.move(rx, ry, size, 300)
         return True
 
+    def _pen(self, hx, hy, w, now):
+        """Wie gefährlich ist es, in Richtung (hx, hy) zu laufen? Nähe zu Gegnern (besonders mehreren) und gemerkte Wände."""
+        L2 = 0.18 * w                                      # so weit schaut die Wegwahl voraus
+        pen = 0.0
+        for e in self._threats:
+            ex, ey = e["x"], e["y"]
+            d0 = math.hypot(ex, ey)
+            t = max(0.0, min(L2, ex * hx + ey * hy))
+            dmin = math.hypot(ex - hx * t, ey - hy * t)        # engste Annäherung auf dem geplanten Weg
+            cl = 0.6 * e["r"]
+            start = min(d0, cl)
+            if dmin < start:
+                pen += e["k"] * 1.5 * (start - dmin) / cl
+        cx, cy = self._cam
+        reach = 0.13 * w
+        for wx, wy, t in self._walls:
+            if now - t > 90:
+                continue
+            px, py = wx - cx, wy - cy
+            tt = max(0.0, min(reach, px * hx + py * hy))               # nächster Punkt auf dem Weg nach vorn
+            d = math.hypot(px - hx * tt, py - hy * tt)
+            if d < 0.05 * w:
+                pen += 1.2 * (1.0 - d / (0.05 * w))
+        return pen
+
+    def _steer(self, ux, uy, w, now):
+        """Wählt aus 16 Richtungen die beste: möglichst nah an der Absicht, aber nicht in Gegnergruppen, nicht in
+        bekannte Wände, mit Vorliebe für die bisherige Richtung (kein Zittern)."""
+        if not self._steer_on or not (self._threats or self._walls):
+            return ux, uy
+        base_pen = self._pen(ux, uy, w, now)
+        pc = self._prev_cmd
+        best, bs = (ux, uy), None
+        for i in range(16):
+            a = i * math.pi / 8.0
+            hx, hy = math.cos(a), math.sin(a)
+            c = hx * ux + hy * uy
+            if c < -0.05:
+                continue                                  # nie in die Gegenrichtung der Absicht
+            sc = 1.6 * c - self._pen(hx, hy, w, now)
+            if pc and now - pc[2] < 0.5:
+                sc += 0.7 * (hx * pc[0] + hy * pc[1])
+            if bs is None or sc > bs:
+                best, bs = (hx, hy), sc
+        if bs is None:
+            return ux, uy
+        # nur abweichen, wenn die Absicht wirklich Gefahr birgt
+        if base_pen < 0.35:
+            return ux, uy
+        return best
+
     def move(self, dx, dy, size, ms=250):
         now = time.time()
         n = math.hypot(dx, dy) or 1
@@ -3625,6 +3683,11 @@ class Bot:
                 ux, uy = ux + g["ax"] * k, uy + g["ay"] * k
             m = math.hypot(ux, uy) or 1.0
             ux, uy = ux / m, uy / m
+        if not urgent:
+            try:
+                ux, uy = self._steer(ux, uy, float(self._w_last or 1280), now)
+            except Exception:
+                pass
         pc = self._prev_cmd                                  # Glättung: nicht jedes Bild die Richtung wechseln
         if self.direct and not urgent and pc and now - pc[2] < 0.4:
             sx_, sy_ = 0.5 * ux + 0.5 * pc[0], 0.5 * uy + 0.5 * pc[1]
@@ -3708,6 +3771,8 @@ class Bot:
             if self._blocked and now - self._blocked[3] < 2.0:
                 self._slide_side = -self._slide_side
             self._blocked = (cmd[0], cmd[1], now + 1.2, now)
+            self._walls.append((self._cam[0] + cmd[0] * 0.05 * w, self._cam[1] + cmd[1] * 0.05 * w, now))
+            self._walls = [x for x in self._walls if now - x[2] < 90][-40:]
             self.s["action"] = "Wand voraus - gleite seitlich"
             self._clip("festgefahren")
 
@@ -3885,6 +3950,8 @@ class Bot:
         h, w = img.shape[:2]
         size = (w, h)
         now = time.time()
+        self._w_last = w
+        self._threats = []
         state, btn = self.get_state(img)
 
         # Lobby / Ergebnisbildschirm: gelben Button drücken (Spielen, Weiter, Nochmal)
@@ -4065,6 +4132,9 @@ class Bot:
         t_hp = tgt["hp"]
         self.s["t_hp"] = t_hp
         n_close = sum(1 for t in tracks if not t.get("static") and math.hypot(*t["pos"]) < want * 1.6)
+        reach = max(want * 1.25, 0.20 * w)
+        self._threats = [dict(x=t["pos"][0], y=t["pos"][1], r=reach, k=(0.12 if t["id"] == tgt["id"] else 1.0))
+                         for t in tracks if not t.get("static")]
 
         # Rückzug / Druck anhand des Lebens
         aggr_g = max(0.05, min(0.98, self.aggr + g["aggr"]))
@@ -4097,7 +4167,15 @@ class Bot:
         # Bewegung
         ux, uy = dx / dist, dy / dist
         if now > self._strafe[1]:
-            self._strafe = (random.choice((-1, 1)), now + random.triangular(0.25, 1.1, 0.5) * g["strafe"])
+            sd = random.choice((-1, 1))
+            try:                                               # Seite bevorzugen, auf der weniger Gefahr/Wand liegt
+                pa = self._pen(-uy, ux, w, now)
+                pb = self._pen(uy, -ux, w, now)
+                if abs(pa - pb) > 0.15 and random.random() < 0.8:
+                    sd = 1 if pa < pb else -1
+            except Exception:
+                pass
+            self._strafe = (sd, now + random.triangular(0.25, 1.1, 0.5) * g["strafe"])
         side = self._strafe[0]
         if self._retreating:
             if dist > want * 2.0:

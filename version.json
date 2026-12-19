@@ -1,5 +1,5 @@
 {
-  "version": "1.29.0",
+  "version": "1.30.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Aimbot-Zielen: eigenes Schussziel (verletzt, nah, gut vorhersagbar), genauere Laufrichtung aus mehreren Bildern, schnellere Schussfolge. Schalter in den Einstellungen."
+  "notes": "Bessere Bewegung: Wegwahl meidet andere Gegner, Gegnergruppen und gemerkte Wände, ruhigere Richtung, Ausweichen zur sicheren Seite."
 }
