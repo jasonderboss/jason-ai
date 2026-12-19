@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.34.0"
+VERSION = "1.35.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -5013,16 +5013,10 @@ class App(tk.Tk):
 
         c3 = self.card(t1, "3 · Verhalten")
         r = ttk.Frame(c3, style="Card.TFrame")
-        r.pack(fill="x")
+        r.pack(fill="x", pady=(0, 8))
         ttk.Label(r, text="Kampfdistanz", style="Card.TLabel").pack(side="left")
         self.dist_txt = tk.StringVar()
         ttk.Label(r, textvariable=self.dist_txt, style="CardMuted.TLabel").pack(side="right")
-        sr = ttk.Frame(c3, style="Card.TFrame")
-        sr.pack(fill="x", pady=(2, 8))
-        ttk.Label(sr, text="Nah", style="CardMuted.TLabel").pack(side="left")
-        ttk.Scale(sr, from_=0.10, to=0.40, variable=self.dist, command=self.on_dist,
-                  style="Card.Horizontal.TScale").pack(side="left", fill="x", expand=True, padx=10)
-        ttk.Label(sr, text="Fern", style="CardMuted.TLabel").pack(side="left")
         cr = ttk.Frame(c3, style="Card.TFrame")
         cr.pack(fill="x")
         ttk.Checkbutton(cr, text="Super automatisch einsetzen", variable=self.sup,
@@ -5852,7 +5846,6 @@ class App(tk.Tk):
                       {k: v.get().strip() for k, v in self.keyvars.items()}, self._crop())
         if not b.direct:
             b.adb.serial = self.serial.get().strip()
-        b.range_frac = self.dist.get()
         b.use_super = self.sup.get()
         global INPUT_SCALE
         INPUT_SCALE = 0.5 if self.fast_input.get() else 1.0
@@ -5872,10 +5865,8 @@ class App(tk.Tk):
         self.log("Modus: " + name)
 
     def on_dist(self, _=None):
-        if self.bot:
-            self.bot.range_frac = self.dist.get()
         v = self.dist.get()
-        self.dist_txt.set(f"{v:.2f}  ·  {dist_label(v)}")
+        self.dist_txt.set(f"automatisch je nach Brawler  ·  {dist_label(v)}")
 
     def on_sup(self):
         if self.bot:
@@ -5887,7 +5878,6 @@ class App(tk.Tk):
             return
         b = self.get_bot()
         b.apply_mode(self.mode_var.get())
-        b.range_frac = self.dist.get()
         self.preparing = True
         self.btn_ready.config(state="disabled")
         self.log("Bereit machen ...")
@@ -6888,7 +6878,7 @@ class App(tk.Tk):
         self.btn_pause.configure(text="Weiter" if (b and b.paused) else "Pause",
                                  state="normal" if running else "disabled")
         v = self.dist.get()
-        self.dist_txt.set(f"{v:.2f}  ·  {dist_label(v)}")
+        self.dist_txt.set(f"automatisch je nach Brawler  ·  {dist_label(v)}")
         self.after(500, self.refresh)
 
     def _save(self):
