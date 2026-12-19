@@ -1,5 +1,5 @@
 {
-  "version": "1.37.0",
+  "version": "1.38.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Update-Zeichen wie bei BlueStacks: ein runder blauer Pfeil neben dem Titel, nur wenn es ein Update gibt. Ohne Update ist nichts zu sehen."
+  "notes": "Ohne sichtbaren Gegner läuft der Bot jetzt auf einem festen Kurs und sucht aktiv, statt in der Bildmitte zu zittern."
 }

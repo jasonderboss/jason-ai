@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.37.0"
+VERSION = "1.38.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -3848,6 +3848,28 @@ class Bot:
             self._m["mk"].append(kind)
             self.log(f"🧠 Fehler erkannt: {MISTAKES.get(kind, kind)}")
 
+    def _search_heading(self, now):
+        """Feste Laufrichtung für die Suche. Die Kamera folgt der Figur, also ist „zur Bildmitte“ immer ungefähr null.
+        Wir bleiben 3 bis 5 s auf einem Kurs und drehen früher ab, wenn eine Wand im Weg ist oder wir kaum vorankommen."""
+        sh = getattr(self, "_srch", None)
+        cx, cy = self._cam
+        bl = self._blocked
+        turn = False
+        if sh is None or now > sh["until"]:
+            turn = True
+        elif bl and now < bl[2] and sh["ux"] * bl[0] + sh["uy"] * bl[1] > 0.3:
+            turn = True
+        elif now - sh["t0"] > 1.6 and math.hypot(cx - sh["c0"][0], cy - sh["c0"][1]) < 0.03 * float(self._w_last or 1280):
+            turn = True                                     # 1,6 s gelaufen, kaum bewegt: stecken geblieben
+        if turn:
+            if sh is None:
+                a = random.uniform(0, 2 * math.pi)
+            else:
+                a = math.atan2(sh["uy"], sh["ux"]) + random.choice((-1, 1)) * random.uniform(0.7, 2.2)
+            sh = dict(ux=math.cos(a), uy=math.sin(a), until=now + random.uniform(3.0, 5.0), t0=now, c0=(cx, cy))
+            self._srch = sh
+        return sh["ux"] * 300.0, sh["uy"] * 300.0
+
     def _go_cube(self, img, now, w, mx, my, size, danger):
         """Nächsten Power-Würfel ansteuern. True, wenn gelaufen wurde."""
         try:
@@ -4406,8 +4428,9 @@ class Bot:
                 return
             if self._go_cube(img, now, w, mx, my, size, False):
                 return
-            self.move(w / 2 - mx + random.randint(-150, 150),
-                      h / 2 - my + random.randint(-150, 150), size, 350)
+            hx, hy = self._search_heading(now)                # echte Suchrichtung statt Zufallszittern in der Bildmitte
+            self.s["action"] = "Kein Gegner - laufe weiter und suche"
+            self.move(hx, hy, size, 350)
             return
         if all(t.get("static") for t in tracks):             # nur Kisten in Sicht: erst Würfel einsammeln
             self.s["t_hp"] = None
