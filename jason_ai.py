@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.33.0"
+VERSION = "1.34.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1979,22 +1979,31 @@ def patch_fraction(img, frac, kind):
 
 
 def find_bars_w(img, color):
+    """Findet Lebensbalken (grün = ich, rot = Gegner). Farbe großzügig, dafür strenge Form: ein echter Balken ist ein
+    sauberes, volles, flaches Rechteck. Gras, Kisten und Wände (ähnliche Farbe, ausgefranst) fallen so heraus."""
     h, w = img.shape[:2]
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     if color == "red":
-        m = cv2.inRange(hsv, (0, 150, 150), (8, 255, 255)) | \
-            cv2.inRange(hsv, (172, 150, 150), (180, 255, 255))
+        raw = cv2.inRange(hsv, (0, 120, 140), (8, 255, 255)) | cv2.inRange(hsv, (172, 120, 140), (180, 255, 255))
     else:
-        m = cv2.inRange(hsv, (45, 150, 150), (80, 255, 255))
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 9), np.uint8))
+        raw = cv2.inRange(hsv, (38, 100, 150), (82, 255, 255))
+    m = cv2.morphologyEx(raw, cv2.MORPH_CLOSE, np.ones((3, 5), np.uint8))
     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     scale = w / 1920.0
     res = []
     for c in cnts:
         x, y, bw, bh = cv2.boundingRect(c)
-        if 14 * scale < bw < 220 * scale and 5 * scale < bh < 30 * scale \
-                and bw > bh * 1.4 and y < h * 0.85:
-            res.append((x + bw / 2, y + bh / 2, float(bw)))
+        if not (14 * scale < bw < 220 * scale and 5 * scale < bh < 30 * scale and bw > bh * 2.2 and y < h * 0.85):
+            continue
+        part = raw[y:y + bh, x:x + bw]
+        fill = float(part.mean()) / 255.0
+        if fill < 0.62:
+            continue
+        # Zeilen: ein Balken füllt fast jede Zeile durchgehend (Gras hat Lücken)
+        rows = (part > 0).mean(axis=1)
+        if float((rows > 0.7).mean()) < 0.45:
+            continue
+        res.append((x + bw / 2, y + bh / 2, float(bw)))
     return res
 
 
@@ -3537,6 +3546,7 @@ class Bot:
         self.brain = BRAIN
         self.learn = True
         self.aimbot = True
+        self._super_det = False
         self._leave_n = 0
         self._last_leave = 0.0
         self.pro_use = True
@@ -3576,6 +3586,7 @@ class Bot:
         self._prev_me = None
         self._lock_id = None
         self._shot_id = None
+        self._blind = {}
         self._hit_t = 0.0
         self._dmg = collections.deque(maxlen=30)
         self._dt = 0.0                  # gemessene Dauer eines Durchlaufs (geglättet)
@@ -3622,6 +3633,7 @@ class Bot:
         self._prev_me = None
         self._lock_id = None
         self._shot_id = None
+        self._blind = {}
         self._hit_t = 0.0
         self._dmg.clear()
         self._m = self._new_metrics()
@@ -4504,28 +4516,45 @@ class Bot:
                 fire, why = False, "letzte Munition aufsparen"
             elif now - self._last_shot < (0.17 if (self.aimbot and self._ammo >= 2.0) else 0.25):
                 fire = False
+            elif self._blind.get(stgt["id"], (0, 1.0, 0.0))[2] > now and sdist > want * 0.45:
+                fire, why = False, "Schüsse treffen nicht (Wand?)"
             if fire:
                 self.shoot(ax, ay, size, ATTACK, power)
                 self._last_shot = now
+                bl_ = self._blind.get(stgt["id"])
+                if bl_ is None or stgt["hp"] < bl_[1] - 0.02 or now - bl_[3] > 4.0:
+                    self._blind[stgt["id"]] = (1, stgt["hp"], 0.0, now)
+                else:
+                    n_ = bl_[0] + 1
+                    self._blind[stgt["id"]] = (0, stgt["hp"], now + 3.5, now) if n_ >= 5 else (n_, bl_[1], bl_[2], now)
+                if len(self._blind) > 30:
+                    self._blind = {k: v for k, v in self._blind.items() if now - v[3] < 10}
                 self._ammo = max(0.0, self._ammo - 1.0)
             elif why:
                 self.s["action"] = f"{self.s['action']} | {why}"
-            self._use_special(img, size, now, sdist if self.aimbot else dist, want, my_hp, stgt["hp"] if self.aimbot else t_hp, ax, ay, power)
+            self._use_special(img, size, now, sdist if self.aimbot else dist, want, my_hp, stgt["hp"] if self.aimbot else t_hp, ax, ay, power,
+                              static=bool(stgt.get("static")))
 
-    def _use_special(self, img, size, now, dist, want, my_hp, t_hp, ax, ay, power):
+    def _use_special(self, img, size, now, dist, want, my_hp, t_hp, ax, ay, power, static=False):
         """Super und Gadget einsetzen, wenn sie bereit sind und die Lage passt."""
         # Hypercharge (Taste im Fenster-Modus): nur im Kampf, ist die Taste nicht bereit, passiert nichts
-        if self.direct and self.use_super and now - self._last_hyper > 8 and dist < want * 1.4:
+        if self.direct and self.use_super and not static and now - self._last_hyper > 8 and dist < want * 1.4:
             self.adb.press_hyper()
             self._last_hyper = now
         # Super
         if self.use_super and now - self.last_super > 6:
             sup = self.tweak.get("sup", "enemy")
-            ready = patch_fraction(img, SUPER, "yellow") > 0.18 or now - self.last_super > 25
-            ok = {"enemy": dist < want * 1.6,
-                  "heal": my_hp < 0.6,
+            ready_seen = patch_fraction(img, SUPER, "yellow") > 0.18
+            # Ohne erkannte Bereitschaft nur ausnahmsweise (alle 25 s) und nur auf ein nahes, echtes Ziel
+            if ready_seen:
+                self._super_det = True                 # die Bereit-Erkennung funktioniert bei diesem Fenster
+            ready = ready_seen or (not self._super_det and now - self.last_super > 25 and dist < want * 0.9)
+            ok = {"enemy": want * 0.25 < dist < want * 1.35,
+                  "heal": my_hp < 0.6 and dist < want * 1.6,
                   "dash": want * 0.9 < dist < want * 2.4 and my_hp > 0.4,
-                  "defense": my_hp < 0.5 and dist < want * 1.3}.get(sup, dist < want * 1.6)
+                  "defense": my_hp < 0.5 and dist < want * 1.3}.get(sup, want * 0.25 < dist < want * 1.35)
+            if static:
+                ok = False                              # nie auf Kisten oder Wände
             if ready and ok:
                 self.shoot(ax, ay, size, SUPER, power)
                 self.last_super = now
