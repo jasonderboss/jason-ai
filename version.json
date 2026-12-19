@@ -1,5 +1,5 @@
 {
-  "version": "1.19.0",
+  "version": "1.20.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neue Lernanzeige im Gehirn-Tab: Vergleich erste gegen letzte Matches (Siegquote, Schaden-Bilanz, Tode, Note) mit Verlaufsdiagramm."
+  "notes": "Siegerkennung per Trophäen: mehr Trophäen nach dem Match = Sieg, weniger oder gleich = Niederlage (Einstellungen → Siegerkennung)."
 }

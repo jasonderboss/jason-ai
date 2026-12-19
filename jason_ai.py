@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.19.0"
+VERSION = "1.20.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1210,7 +1210,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
                         k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift",
-                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True)
+                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, trophy_result=True)
 
 
 def load_settings():
@@ -2033,6 +2033,7 @@ class Brain:
     def __init__(self, path=BRAIN_FILE):
         self.path = path
         self.lock = threading.Lock()
+        self.mlock = threading.RLock()
         self.data = {"brawlers": {}, "lessons": [], "total": 0}
         self.active = None
         self.load()
@@ -2123,6 +2124,14 @@ class Brain:
         return clamp_genes(g)
 
     def begin(self, name, rnd=random):
+        with self.mlock:
+            return self._begin(name, rnd)
+
+    def end(self, name, result, m, act=None):
+        with self.mlock:
+            return self._end(name, result, m, act)
+
+    def _begin(self, name, rnd=random):
         """Wählt die Einstellung für das nächste Match. Gibt (Gene, Art) zurück."""
         e = self.entry(name)
         lead = self.member(e, e["leader"])
@@ -2154,11 +2163,13 @@ class Brain:
         self.data["lessons"].append(dict(t=time.strftime("%d.%m. %H:%M"), brawler=name, text=text))
         self.data["lessons"] = self.data["lessons"][-60:]
 
-    def end(self, name, result, m):
-        """Wertet ein beendetes Match aus. Gibt die Liste der Lektionen (Texte) zurück."""
+    def _end(self, name, result, m, act=None):
+        """Wertet ein beendetes Match aus. Gibt die Liste der Lektionen (Texte) zurück.
+        act = die beim Matchstart gewählte Einstellung (wichtig, wenn das Ergebnis erst später feststeht)."""
         e = self.entry(name)
-        act = self.active if self.active and self.active["name"] == name else dict(
-            name=name, mid=e["leader"], kind="best")
+        if act is None:
+            act = self.active if self.active and self.active["name"] == name else dict(
+                name=name, mid=e["leader"], kind="best")
         mem = self.member(e, act["mid"]) or self.member(e, e["leader"])
         score = match_score(result, m)
         out = []
@@ -2405,6 +2416,8 @@ class Bot:
         self._in_match = False
         self._other_since = None
         self.on_result = None          # wird mit "win" / "loss" / "unknown" aufgerufen
+        self.on_match_start = None     # App: Trophäen-Stand vor dem Match merken
+        self.result_resolver = None    # App: Ergebnis per Trophäen bestimmen (res, callback)
         self._match_first = None
         self._last_match_frame = 0
         self._menu_first = None
@@ -2503,23 +2516,25 @@ class Bot:
         else:
             self.genes = default_genes()
 
-    def _learn_from_match(self, res, dur):
+    def _learn_from_match(self, res, dur, snap=None):
         if not self.learn:
             return
-        m = dict(self._m)
+        snap = snap or dict(m=dict(self._m), act=None, name=self.brawler_name or "Unbekannt",
+                            spd=list(self._spd_samples))
+        m = dict(snap["m"])
         m["dur"] = dur
         try:
-            name = self.brawler_name or "Unbekannt"
-            if len(self._spd_samples) >= 20:                   # gemessenes Lauftempo festhalten
-                sm = sorted(self._spd_samples)
+            name = snap["name"]
+            if len(snap["spd"]) >= 20:                         # gemessenes Lauftempo festhalten
+                sm = sorted(snap["spd"])
                 top = sm[len(sm) // 2:]
                 val = top[len(top) // 2]
                 if 0.04 <= val <= 0.2:
                     e0 = self.brain.entry(name)
                     e0["spd"] = round(0.7 * e0["spd"] + 0.3 * val, 4) if e0.get("spd") else round(val, 4)
-            if res == "loss":
+            if res == "loss" and snap.get("act") is None:
                 self._clip("niederlage")
-            lessons = self.brain.end(name, res, m)
+            lessons = self.brain.end(name, res, m, snap.get("act"))
             self.log(f"🧠 Match ausgewertet: {({'win':'Sieg','loss':'Niederlage'}).get(res,'unklar')} | "
                      f"Schaden gemacht {m['dealt']:.1f}, kassiert {m['taken']:.1f}, besiegt {m['deaths']}x")
             for t in lessons:
@@ -2563,7 +2578,9 @@ class Bot:
             res = "loss"
         else:
             res = "unknown"
-        self._learn_from_match(res, last - first)
+        dur = last - first
+        snap = dict(m=dict(self._m), act=dict(self.brain.active) if self.brain.active else None,
+                    name=self.brawler_name or "Unbekannt", spd=list(self._spd_samples))
         try:
             y, r, b = result_fractions(img)
             os.makedirs(RESULT_DIR, exist_ok=True)
@@ -2577,8 +2594,18 @@ class Bot:
                 os.remove(os.path.join(RESULT_DIR, old))
         except Exception:
             pass
-        if self.on_result:
-            self.on_result(res)
+
+        def fin(final):
+            self._learn_from_match(final, dur, snap)
+            if self.on_result:
+                self.on_result(final)
+        if self.result_resolver:
+            try:
+                self.result_resolver(res, fin)
+                return
+            except Exception as e:
+                self.log(f"Trophäen-Auswertung nicht möglich: {e}")
+        fin(res)
 
     def set_backend(self, kind, serial="", keys=None, crop=(0, 0, 0, 0)):
         """'adb' (Handy-Eingabe über ADB) oder 'win' (Tastatur/Maus im BlueStacks-Fenster)."""
@@ -2973,6 +3000,11 @@ class Bot:
             self._match_first = now
             self._votes = [0, 0]
             self._reset_match()
+            if self.on_match_start:
+                try:
+                    self.on_match_start()
+                except Exception:
+                    pass
         self._last_match_frame = now
         self._menu_first = None
         if self._bar_lost is not None:
@@ -3294,6 +3326,10 @@ class App(tk.Tk):
         self.update_info = None
         self.learn = tk.BooleanVar(value=bool(self.cfg.get("learn", True)))
         self.record = tk.BooleanVar(value=bool(self.cfg.get("record", True)))
+        self.trophy_result = tk.BooleanVar(value=bool(self.cfg.get("trophy_result", True)))
+        self._tbase = {}                 # Trophäen-Stand pro Brawler vor dem Match
+        self._tpending = 0               # Anzahl laufender Ergebnis-Abfragen
+        self._tnote = False
         try:
             if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 1_000_000:
                 os.remove(LOG_FILE)
@@ -3955,6 +3991,14 @@ class App(tk.Tk):
 
     def _build_settings_tab(self):
         t = self._page("Einstellungen")
+        cs = self.card(t, "Siegerkennung")
+        ttk.Checkbutton(cs, text="Sieg oder Niederlage nach Trophäen entscheiden", variable=self.trophy_result,
+                        style="Card.TCheckbutton", command=self._save).pack(anchor="w")
+        ttk.Label(cs, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Mehr Trophäen nach dem Match = Sieg. Weniger oder gleich viele = Niederlage. Die App fragt dafür "
+            "deinen Stand beim Supercell-Server ab (bis zu 80 Sekunden nach dem Match). Braucht API-Schlüssel "
+            "und Spielertag aus „Trophäen laden“ im Brawler-Tab.")).pack(anchor="w", pady=(4, 0))
+
         c2 = self.card(t, "Tastenbelegung")
         g = ttk.Frame(c2, style="Card.TFrame")
         g.pack(fill="x")
@@ -4114,6 +4158,8 @@ class App(tk.Tk):
             self.bot = Bot(self.serial.get().strip(), self.log)
             self.bot.serial_cb = lambda sv: self.after(0, lambda: self.serial.set(sv))
             self.bot.on_result = lambda r: self.after(0, lambda: self._count_result(r))
+            self.bot.on_match_start = self._trophy_match_start
+            self.bot.result_resolver = self._trophy_resolve
         self._sync_bot()
         return self.bot
 
@@ -4331,6 +4377,71 @@ class App(tk.Tk):
         self._pinging = False
         self.ping_ms = ms
 
+    def _trophy_ready(self):
+        return bool(self.trophy_result.get() and self.player_tag.strip() and self.api_key.strip() and self.brawler_id)
+
+    def _trophy_match_start(self):
+        """Match beginnt: Trophäen-Stand des Brawlers als Ausgangswert holen (im Hintergrund)."""
+        if not self._trophy_ready() or self._tpending > 0:
+            if self.trophy_result.get() and not self._trophy_ready() and not self._tnote:
+                self._tnote = True
+                self.log("Hinweis: Siegerkennung per Trophäen braucht API-Schlüssel, Spielertag und gewählten Brawler "
+                         "(Brawler → Trophäen laden). Bis dahin zählt die Bilderkennung.")
+            return
+        bid, tag, key, prox = self.brawler_id, self.player_tag, self.api_key, self.use_proxy
+
+        def work():
+            data, err = fetch_trophies(tag, key, prox)
+            if not err and bid in data:
+                self._tbase[bid] = data[bid]
+            elif err:
+                self.log("Trophäen vor dem Match nicht abrufbar: " + err[:120])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _trophy_resolve(self, screen_res, fin):
+        """Match vorbei: Trophäen wiederholt abfragen. Mehr = Sieg, weniger oder gleich = Niederlage."""
+        if not self._trophy_ready():
+            fin(screen_res)
+            return
+        bid, tag, key, prox = self.brawler_id, self.player_tag, self.api_key, self.use_proxy
+        base = self._tbase.get(bid)
+        if base is None:
+            self.log("Trophäen-Ausgangswert fehlt - nutze die Bilderkennung für dieses Match")
+            fin(screen_res)
+            return
+        self._tpending += 1
+        self.log("Prüfe Trophäen für das Ergebnis ... (bis zu 80 Sekunden)")
+
+        def work():
+            res, new, got = None, None, False
+            try:
+                for i in range(9):
+                    data, err = fetch_trophies(tag, key, prox)
+                    if not err and bid in data:
+                        got = True
+                        new = data[bid]
+                        if new != base:
+                            res = "win" if new > base else "loss"
+                            break
+                    if i < 8:
+                        time.sleep(9)
+                if res is None:
+                    if got:
+                        res = "loss"
+                        self.log(f"Trophäen unverändert ({base}) → Niederlage")
+                    else:
+                        res = screen_res
+                        self.log("Trophäen nicht abrufbar - nutze die Bilderkennung für dieses Match")
+                else:
+                    self.log(f"Trophäen {base} → {new} ({new - base:+d}) → {'Sieg' if res == 'win' else 'Niederlage'}")
+                    self._tbase[bid] = new
+                if got and new is not None:
+                    self._tbase[bid] = new
+            finally:
+                self._tpending = max(0, self._tpending - 1)
+                self.after(0, lambda r=res or screen_res: fin(r))
+        threading.Thread(target=work, daemon=True).start()
+
     def _count_result(self, res):
         if res == "win":
             self.stats["wins"] += 1
@@ -4340,7 +4451,7 @@ class App(tk.Tk):
             self.log("✗ Match verloren")
         else:
             self.stats["unknown"] += 1
-            self.log("Match beendet – Ergebnis nicht erkannt (z. B. Showdown)")
+            self.log("Match beendet – Ergebnis nicht erkannt (z. B. Showdown). Tipp: Einstellungen → Siegerkennung per Trophäen")
         self._save()
 
     def reset_stats(self):
@@ -4970,7 +5081,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(),
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), trophy_result=self.trophy_result.get(),
                            crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
