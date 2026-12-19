@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.35.0"
+VERSION = "1.36.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -2160,6 +2160,29 @@ def find_yellow_button(img):
 
 
 
+def find_action_button(img):
+    """Sucht unten in der Mitte einen großen, einfarbigen Knopf (gelb, grün oder blau), zum Beispiel „Weiter“ auf dem
+    Ergebnisbildschirm. Gibt (x, y) oder None."""
+    h, w = img.shape[:2]
+    x0, x1, y0, y1 = int(0.25 * w), int(0.75 * w), int(0.78 * h), h
+    roi = img[y0:y1, x0:x1]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    best = None
+    for lo, hi in (((18, 130, 170), (34, 255, 255)), ((45, 120, 140), (85, 255, 255)), ((95, 130, 150), (125, 255, 255))):
+        m = cv2.inRange(hsv, lo, hi)
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+        cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in cnts:
+            x, y, bw, bh = cv2.boundingRect(c)
+            if not (0.10 * w <= bw <= 0.36 * w and 0.05 * h <= bh <= 0.15 * h and 1.5 <= bw / float(bh) <= 6.5):
+                continue
+            if float(m[y:y + bh, x:x + bw].mean()) / 255.0 < 0.65:
+                continue
+            if best is None or bw * bh > best[0]:
+                best = (bw * bh, x0 + x + bw / 2.0, y0 + y + bh / 2.0)
+    return (best[1], best[2]) if best else None
+
+
 def find_leave_button(img):
     """Sucht den weiß umrandeten „Verlassen“-Knopf unten in der Mitte (erscheint nach „Besiegt“).
     Erkennt den weißen Rahmen mit Text (Füllung egal, leicht gedreht ist ok). Gibt (x_mitte, y_mitte) oder None."""
@@ -3549,6 +3572,7 @@ class Bot:
         self._super_det = False
         self._leave_n = 0
         self._last_leave = 0.0
+        self._last_post = 0.0
         self.pro_use = True
         self.genes = default_genes()
         self._m = self._new_metrics()
@@ -4249,6 +4273,23 @@ class Bot:
                     self.s["action"] = "Besiegt - drücke Verlassen"
                     self.log("Besiegt: „Verlassen“ gedrückt, nächstes Match folgt")
                     time.sleep(0.6)
+                    return
+            if self._last_leave and now - self._last_leave < 90 and now - self._last_post > 2.5:
+                ab = find_action_button(img)             # nach dem Verlassen: Ergebnis- und Belohnungsbildschirme wegklicken
+                since = now - self._last_leave
+                if ab:
+                    self.adb.tap(ab[0], ab[1])
+                    self._last_post = now
+                    self.s["action"] = "Nach dem Match: Weiter gedrückt"
+                    self.log("Nach dem Match: Knopf unten gedrückt")
+                    time.sleep(0.5)
+                    return
+                if since > 6:
+                    self.adb.tap(*self.pt((0.5, 0.91), size))
+                    self._last_post = now
+                    self.s["action"] = "Nach dem Match: tippe unten Mitte"
+                    self.log("Nach dem Match: Knopf nicht erkannt, tippe unten Mitte")
+                    time.sleep(0.5)
                     return
             if self._other_since is None:
                 self._other_since = now

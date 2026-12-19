@@ -1,5 +1,5 @@
 {
-  "version": "1.35.0",
+  "version": "1.36.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Kampfdistanz-Regler entfernt: Die KI wählt die Distanz selbst je nach Brawler, Modus und Lernerfahrung."
+  "notes": "Nach „Verlassen“ klickt der Bot Ergebnis- und Weiter-Bildschirme selbst weg (Knopf-Erkennung gelb, grün, blau; sonst Tippen unten Mitte), damit das nächste Match startet."
 }
