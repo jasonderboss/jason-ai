@@ -1,5 +1,5 @@
 {
-  "version": "1.44.0",
+  "version": "1.45.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
   "notes": "Der Bot wechselt den Spielmodus nie mehr selbst. Er spielt den Modus, der im Spiel ausgewählt ist. Das Feld heißt jetzt Spielstil."
 }

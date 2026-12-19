@@ -30,7 +30,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.44.0"
+VERSION = "1.45.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -4911,6 +4911,18 @@ class Bot:
         else:
             self.s.pop("stance", None)
 
+        # Würfel mitnehmen, wenn der Gegner noch weit weg ist oder der Würfel viel näher liegt als er
+        melee = self.range_frac * g["range"] <= 0.16
+        if (not self._retreating) and my_hp > 0.35 and dist > 0.17 * w and not tgt.get("static"):
+            try:
+                cl = [c for c in find_cubes(img) if 0.012 * w < math.hypot(c[0] - mx, c[1] - my) < 0.32 * w]
+            except Exception:
+                cl = []
+            if cl:
+                dc = min(math.hypot(c[0] - mx, c[1] - my) for c in cl)
+                if dist > 0.30 * w or dc < 0.5 * dist:
+                    if self._go_cube(img, now, w, mx, my, size, False):
+                        return
         # Bewegung
         ux, uy = dx / dist, dy / dist
         if now > self._strafe[1]:
@@ -4939,10 +4951,10 @@ class Bot:
         elif dist > band * 1.15:
             self.s["action"] = ("Setze nach (Gegner schwach)" if pressing else "Nähere mich") + f" ({int(dist)}px)"
             self.move(ux, uy, size, 220)
-        elif dist < band * 0.6:
+        elif dist < band * 0.6 and not (melee and stance != 2 and my_hp > 0.4):
             self.s["action"] = f"Halte Abstand ({int(dist)}px)"
             self.move(-ux - uy * side * 0.4, -uy + ux * side * 0.4, size, 220)
-        elif self._chase(now, 0.85 if pressing else aggr * 0.6):
+        elif self._chase(now, 0.95 if melee and stance != 2 else 0.85 if pressing else aggr * 0.6):
             self.s["action"] = f"Setze nach ({int(dist)}px)"
             self.move(ux - uy * side * 0.3, uy + ux * side * 0.3, size, 180)
         else:
