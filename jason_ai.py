@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.38.0"
+VERSION = "1.39.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -2219,7 +2219,8 @@ def find_leave_button(img):
 VK_NAMES = {"space": 0x20, "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "tab": 0x09, "enter": 0x0D,
             "esc": 0x1B, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27}
 DEFAULT_KEYS = dict(k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift")
-STOP_KEY_VK = 0x77   # F8
+STOP_KEY_VK = 0x78   # F9 stoppt (F8 startet, siehe App._hotkey_tick)
+START_KEY_VK = 0x77  # F8
 
 
 def parse_combo(text):
@@ -4211,7 +4212,7 @@ class Bot:
             if self.direct:
                 if self.adb.stop_pressed():
                     self.running = False
-                    self.log("F8 gedrückt - Bot gestoppt")
+                    self.log("F9 gedrückt - Bot gestoppt")
                     return
                 if self.adb.hwnd and not self.adb.has_focus():
                     self.adb.release_all()
@@ -4643,7 +4644,7 @@ class Bot:
         self.adb.connect()
         if self.direct:
             self.adb.focus()
-            self.log("Fenstermodus: Zum Stoppen F8 drücken. Maus und Tastatur gehören dem Bot, solange er läuft.")
+            self.log("Fenstermodus: Zum Stoppen F9 drücken. Maus und Tastatur gehören dem Bot, solange er läuft.")
         self.log("Bot gestartet - Modus: " + self.mode)
         while self.running:
             if self.paused:
@@ -4761,6 +4762,8 @@ class App(tk.Tk):
         self.build_ui()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(500, self.refresh)
+        self._f8_was = self._f9_was = True               # beim Start gedrückt gehaltene Tasten ignorieren
+        self.after(300, self._hotkey_tick)
         self.after(1200, self._auto_update_tick)      # erst wenn das Fenster läuft
         self.after(3000, self._ping_tick)
         self.after(1500, self._brain_tick)
@@ -4995,7 +4998,7 @@ class App(tk.Tk):
         live.pack(fill="x", pady=(0, 8))
         live.columnconfigure(0, weight=1)
         self.live_state = tk.StringVar(value="■ Gestoppt")
-        self.live_action = tk.StringVar(value="Erst „Bereit machen“, dann „Start“.")
+        self.live_action = tk.StringVar(value="Drücke Start oder F8.")
         self.live_state_lbl = ttk.Label(live, textvariable=self.live_state, style="Card.TLabel",
                                         font=("Segoe UI", 14, "bold"))
         self.live_state_lbl.grid(row=0, column=0, sticky="w")
@@ -5022,7 +5025,7 @@ class App(tk.Tk):
         self.btn_ctl_adb.pack(side="left", expand=True, fill="x", padx=(4, 0))
         self.win_box = ttk.Frame(c1, style="Card.TFrame")
         ttk.Label(self.win_box, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "Direktsteuerung per Tastatur und Maus. BlueStacks sichtbar lassen, F8 stoppt.")).pack(anchor="w")
+            "Direktsteuerung per Tastatur und Maus. BlueStacks sichtbar lassen. F8 startet, F9 stoppt.")).pack(anchor="w")
         wrow = ttk.Frame(self.win_box, style="Card.TFrame")
         wrow.pack(fill="x", pady=(6, 0))
         ttk.Button(wrow, text="Fenster testen", command=self.window_test).pack(
@@ -5084,17 +5087,14 @@ class App(tk.Tk):
         cr.pack(fill="x")
         ttk.Checkbutton(cr, text="Super automatisch einsetzen", variable=self.sup,
                         command=self.on_sup, style="Card.TCheckbutton").pack(side="left")
-        ttk.Checkbutton(cr, text="Nach „Bereit machen“ losspielen",
-                        variable=self.auto_start, style="Card.TCheckbutton").pack(side="left", padx=(18, 0))
+        ttk.Label(cr, text="F8 = Start   ·   F9 = Stop", style="CardMuted.TLabel").pack(side="right")
 
         act = ttk.Frame(t1)
         act.pack(fill="x", pady=(0, 10))
-        self.btn_ready = ttk.Button(act, text="Bereit machen", style="Accent.TButton", command=self.prepare)
-        self.btn_ready.pack(side="left", expand=True, fill="x", padx=(0, 6))
-        self.btn_start = ttk.Button(act, text="Start", style="Go.TButton", command=self.toggle)
-        self.btn_start.pack(side="left", expand=True, fill="x", padx=6)
-        self.btn_pause = ttk.Button(act, text="Pause", command=self.toggle_pause)
-        self.btn_pause.pack(side="left", expand=True, fill="x", padx=(6, 0))
+        self.btn_start = ttk.Button(act, text="Start  (F8)", style="Go.TButton", command=self.start_press)
+        self.btn_start.pack(side="left", expand=True, fill="x", padx=(0, 6))
+        self.btn_stop = ttk.Button(act, text="Stop  (F9)", style="Stop.TButton", command=self.stop_press)
+        self.btn_stop.pack(side="left", expand=True, fill="x", padx=(6, 0))
 
         lc = self.card(t1, None, pady=(0, 0), fill="both", expand=True)
         hd = ttk.Frame(lc, style="Card.TFrame")
@@ -5793,7 +5793,7 @@ class App(tk.Tk):
         self._show_control_box()
         if self.control.get() == "win":
             threading.Thread(target=lambda: ensure_mss(self.log), daemon=True).start()
-            self.log("Steuerung: Fenster (Tastatur/Maus). F8 stoppt den Bot.")
+            self.log("Steuerung: Fenster (Tastatur/Maus). F8 startet, F9 stoppt den Bot.")
         else:
             self.log("Steuerung: ADB")
         self._sync_bot()
@@ -5947,7 +5947,7 @@ class App(tk.Tk):
         b = self.get_bot()
         b.apply_mode(self.mode_var.get())
         self.preparing = True
-        self.btn_ready.config(state="disabled")
+        self.btn_start.config(state="disabled")
         self.log("Bereit machen ...")
 
         def cb(label, ok, detail):
@@ -5957,7 +5957,7 @@ class App(tk.Tk):
             if b.direct and not ensure_mss(self.log):
                 self.log("✗ Nicht bereit - das Paket mss fehlt (Internet nötig).")
                 self.preparing = False
-                self.after(0, lambda: self.btn_ready.config(state="normal"))
+                self.after(0, lambda: self.btn_start.config(state="normal"))
                 return
             ok = b.prepare(cb)
             self.log("Bereit!" if ok else "Nicht bereit - siehe oben.")
@@ -5965,7 +5965,7 @@ class App(tk.Tk):
                 self.log("Starte den Bot ...")
                 self.after(0, self.toggle)
             self.preparing = False
-            self.after(0, lambda: self.btn_ready.config(state="normal"))
+            self.after(0, lambda: self.btn_start.config(state="normal"))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -5986,10 +5986,37 @@ class App(tk.Tk):
             b.loop()
         threading.Thread(target=run, daemon=True).start()
 
-    def toggle_pause(self):
-        if self.bot and self.bot.running:
-            self.bot.paused = not self.bot.paused
-            self.log("Pausiert" if self.bot.paused else "Weiter")
+    def start_press(self):
+        """Start = Bereit machen und sofort losspielen (Knopf oder F8)."""
+        b = self.bot
+        if self.preparing or (b is not None and b.running):
+            return
+        self.auto_start.set(True)
+        self.prepare()
+
+    def stop_press(self):
+        """Stop (Knopf oder F9)."""
+        b = self.bot
+        if b is not None and b.running:
+            b.running = False
+            b.paused = False
+            self.log("Stop - Bot gestoppt")
+
+    def _hotkey_tick(self):
+        """F8 startet, F9 stoppt, auch wenn BlueStacks im Vordergrund ist (nur Windows)."""
+        try:
+            if sys.platform.startswith("win"):
+                import ctypes
+                gk = ctypes.windll.user32.GetAsyncKeyState
+                f8, f9 = bool(gk(START_KEY_VK) & 0x8000), bool(gk(STOP_KEY_VK) & 0x8000)
+                if f8 and not self._f8_was:
+                    self.start_press()
+                if f9 and not self._f9_was:
+                    self.stop_press()
+                self._f8_was, self._f9_was = f8, f9
+        except Exception:
+            pass
+        self.after(60, self._hotkey_tick)
 
     def selftest_rows(self):
         """Prüft alles, was der Bot braucht. Liefert Zeilen (Symbol, Titel, Hinweis); Symbol: ok / warn / fail."""
@@ -6924,7 +6951,7 @@ class App(tk.Tk):
         else:
             self.live_state.set("■ Gestoppt")
             self.live_state_lbl.configure(foreground=P["muted"])
-            self.live_action.set("Erst „Bereit machen“, dann „Start“.")
+            self.live_action.set("Drücke Start oder F8.")
         self.live_vars["hp"].set(f"{int(mh * 100)} %" if (running and mh is not None) else "–")
         am = s.get("ammo")
         if running and am is not None:
@@ -6959,10 +6986,8 @@ class App(tk.Tk):
             txt, col = "● Noch nicht verbunden", P["muted"]
         self.pill.configure(text=txt, foreground=col)
 
-        self.btn_start.configure(text="Stop" if running else "Start",
-                                 style="Stop.TButton" if running else "Go.TButton")
-        self.btn_pause.configure(text="Weiter" if (b and b.paused) else "Pause",
-                                 state="normal" if running else "disabled")
+        self.btn_start.configure(state="disabled" if (running or self.preparing) else "normal")
+        self.btn_stop.configure(state="normal" if running else "disabled")
         v = self.dist.get()
         self.dist_txt.set(f"automatisch je nach Brawler  ·  {dist_label(v)}")
         self.after(500, self.refresh)
