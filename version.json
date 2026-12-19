@@ -1,5 +1,5 @@
 {
-  "version": "1.46.1",
+  "version": "1.46.2",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Nach einer Niederlage sucht der Bot den Knopf für das nächste Spiel auch rechts unten und tippt abwechselnd auf mehrere Stellen, falls er ihn nicht erkennt."
+  "notes": "Das Protokoll zeigt jetzt jeden Tap auf den gelben Knopf. Bleibt der Bildschirm nach mehreren Versuchen gleich, probiert der Bot andere Knöpfe."
 }

@@ -30,7 +30,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.46.1"
+VERSION = "1.46.2"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -3894,6 +3894,8 @@ class Bot:
         self._leave_n = 0
         self._last_leave = 0.0
         self._last_post = 0.0
+        self._menu_run0 = None
+        self._menu_taps = 0
         self._nofocus_t = None
         self._nofocus_logged = False
         self._style_logged = set()
@@ -4667,6 +4669,8 @@ class Bot:
         state, btn = self.get_state(img)
 
         # Lobby / Ergebnisbildschirm: gelben Button drücken (Spielen, Weiter, Nochmal)
+        if state != "menu":
+            self._menu_run0 = None
         if state == "menu":
             self._in_match = False
             self._bar_lost = None
@@ -4683,8 +4687,18 @@ class Bot:
                     time.sleep(0.3)
                     return
                 self._finish_result(img)
+            if self._menu_run0 is None:
+                self._menu_run0, self._menu_taps = now, 0
             if now - self.last_menu > 3:
-                self.adb.tap(btn[0], btn[1])
+                self._menu_taps += 1
+                if self._menu_taps > 3 and now - self._menu_run0 > 10 and self._menu_taps % 2 == 0:
+                    ab2 = find_action_button(img)                  # derselbe Bildschirm bleibt stehen: anderen Knopf versuchen
+                    spot = ab2 or self.pt(PLAY_BUTTON, size)
+                    self.adb.tap(spot[0], spot[1])
+                    self.log(f"Bildschirm ändert sich nicht - probiere anderen Knopf ({int(spot[0])},{int(spot[1])})")
+                else:
+                    self.adb.tap(btn[0], btn[1])
+                    self.log(f"Gelben Button gedrückt ({int(btn[0])},{int(btn[1])}), Versuch {self._menu_taps}")
                 self.last_menu = now
                 self.s["action"] = "Gelben Button gedrückt (Spielen/Weiter)"
             else:
