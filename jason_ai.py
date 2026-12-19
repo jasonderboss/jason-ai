@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.14.0"
+VERSION = "1.14.1"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1411,6 +1411,24 @@ def find_bars_w(img, color):
     return res
 
 
+def find_ammo(img, bar):
+    """Liest die Munition: drei orange Segmente direkt unter dem eigenen Lebensbalken.
+    bar = (x_mitte, y_mitte, breite) des grünen Balkens. Gibt (volle Segmente, Summe mit Teilfüllung)
+    zurück, oder None wenn der Bildausschnitt nicht passt."""
+    h, w = img.shape[:2]
+    sc = w / 1920.0
+    gx, gy, gw = bar
+    x0, x1 = max(0, int(gx - gw / 2)), min(w, int(gx + gw / 2))
+    y0, y1 = max(0, int(gy + 6 * sc)), min(h, int(gy + 20 * sc))
+    if x1 - x0 < 24 or y1 - y0 < 4:
+        return None
+    hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    m = cv2.inRange(hsv, (5, 120, 150), (24, 255, 255)) > 0
+    colfill = m.mean(axis=0) > 0.4
+    fr = [float(t.mean()) for t in np.array_split(colfill, 3)]
+    return sum(1 for f in fr if f > 0.8), min(3.0, sum(fr) / 0.9)
+
+
 def find_gas(img, me):
     """Showdown-Gift (helle, blassgrüne Wolken) erkennen. me = (x, y) der eigenen Figur im Bild.
     Gibt None zurück, wenn kein Gift sichtbar ist, sonst ein Dict:
@@ -2359,6 +2377,11 @@ class Bot:
         self._last_hyper = 0.0
         self._gas = None
         self._gas_log = 0.0
+        self._ammo = 3.0                # geschätzte/gelesene Munition (Segmente)
+        self._ammo_seen = False         # wurde der Munitionsbalken in diesem Match schon erkannt?
+        self._ammo_zero = 0
+        self._ammo_t = 0.0
+        self._last_shot = 0.0
         self.rec = Recorder()
         self.record = True
         self._last_img = None
@@ -2394,6 +2417,11 @@ class Bot:
         self._me_maxw = 0.0
         self._retreating = False
         self._gas = None
+        self._ammo = 3.0
+        self._ammo_seen = False
+        self._ammo_zero = 0
+        self._ammo_t = time.time()
+        self._last_shot = 0.0
         self._prev_gray = None
         self._prev_cmd = None
         self._blocked = None
@@ -2749,7 +2777,7 @@ class Bot:
                 self.rec.add(self._last_img, dict(
                     aktion=self.s.get("action"), hp=None if self.s.get("my_hp") is None else round(self.s["my_hp"], 2),
                     ziel_hp=None if self.s.get("t_hp") is None else round(self.s["t_hp"], 2),
-                    gegner=self.s.get("enemies"), gift=bool(self._gas), wand=bool(self._blocked and time.time() < self._blocked[2]),
+                    gegner=self.s.get("enemies"), munition=round(self._ammo, 1), gift=bool(self._gas), wand=bool(self._blocked and time.time() < self._blocked[2]),
                     tempo=round(self.s.get("fps") or 0, 1), brawler=self.brawler_name), time.time())
         finally:
             if self.direct and not self._moved:
@@ -2854,6 +2882,22 @@ class Bot:
         self._me_maxw = max(self._me_maxw, gw)
         my_hp = max(0.0, min(1.0, gw / self._me_maxw)) if self._me_maxw else 1.0
         self.s["my_hp"] = my_hp
+        # Munition: Schätzung (lädt nach) und Messung am Munitionsbalken
+        self._ammo = min(3.0, self._ammo + (now - self._ammo_t) / 1.4) if self._ammo_t else self._ammo
+        self._ammo_t = now
+        try:
+            am = find_ammo(img, (gx, gy, gw))
+        except Exception:
+            am = None
+        if am is not None and am[1] > 0.3:               # Anzeige gesehen: Messwert übernehmen
+            self._ammo = float(am[1])
+            self._ammo_seen = True
+            self._ammo_zero = 0
+        elif am is not None and self._ammo_seen and self._ammo < 1.5:
+            self._ammo_zero += 1                          # nichts Oranges: erst nach 4 Bildern als "leer" glauben
+            if self._ammo_zero >= 4:
+                self._ammo = 0.0
+        self.s["ammo"] = self._ammo
 
         try:
             self._motion(img, now, w)
@@ -2974,7 +3018,24 @@ class Bot:
             power = max(0.25, min(1.0, math.hypot(ax, ay) / (want * 1.6)))
 
         if dist < want * 1.6:
-            self.shoot(ax, ay, size, ATTACK, power)
+            fire = True
+            why = ""
+            if self._retreating and dist > want * 0.7:
+                fire, why = False, "zum Heilen nicht schießen"          # Leben lädt erst nach ein paar Sekunden ohne Angriff
+            elif my_hp < 0.75 and not pressing and dist > want * 1.15:
+                fire, why = False, "Abstand zu groß, lade Leben"
+            elif self._ammo < 1.0:
+                fire, why = False, "Munition leer"
+            elif self._ammo < 2.0 and not (dist <= want * 1.1 or t_hp < 0.35 or pressing):
+                fire, why = False, "letzte Munition aufsparen"
+            elif now - self._last_shot < 0.25:
+                fire = False
+            if fire:
+                self.shoot(ax, ay, size, ATTACK, power)
+                self._last_shot = now
+                self._ammo = max(0.0, self._ammo - 1.0)
+            elif why:
+                self.s["action"] = f"{self.s['action']} | {why}"
             self._use_special(img, size, now, dist, want, my_hp, t_hp, ax, ay, power)
 
     def _use_special(self, img, size, now, dist, want, my_hp, t_hp, ax, ay, power):

@@ -1,5 +1,5 @@
 {
-  "version": "1.14.0",
+  "version": "1.14.1",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neu: Fehler-Aufnahme mit ZIP-Paket (Einstellungen > Fehlersuche), Erkennung von Wänden durch Messung der Bildverschiebung (gleitet seitlich), ruhigere Bewegung, gemessenes Lauftempo pro Brawler."
+  "notes": "Munition: der Bot liest den Munitionsbalken, schießt nicht mehr im Dauerfeuer, spart die letzte Munition auf und schießt beim Rückzug/Heilen nicht, damit das Leben nachladen kann."
 }
