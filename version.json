@@ -1,5 +1,5 @@
 {
-  "version": "1.11.0",
+  "version": "1.12.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Spielverhalten: Zielen mit Vorhalt, Leben lesen (Druck/Rückzug), Verhalten pro Brawler, Super/Gadget-Einsatz. Neu: Loadout-Menü (Gadget, Star Power, Gear)."
+  "notes": "Neu: Fenster-Steuerung (Tastatur und Maus statt ADB): schnelles Bild, gleichzeitig laufen und zielen. Stoppen mit F8. Neuer Reiter Einstellungen."
 }

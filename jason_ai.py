@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1207,7 +1207,8 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         super=True, update_url=DEFAULT_UPDATE_URL, auto_update=True,
                         auto_start=True, adb_path="",
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
-                        b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={},
+                        b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
+                        k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="q",
                         stats=dict(wins=0, losses=0, unknown=0))
 
 
@@ -1430,6 +1431,392 @@ def find_yellow_button(img):
     return (best[1], best[2], best[3]) if best else None
 
 
+
+# ----------------------------------------------------------------------------
+# Windows-Direktsteuerung: Bild direkt vom BlueStacks-Fenster, Eingabe per Tastatur und Maus
+# ----------------------------------------------------------------------------
+VK_NAMES = {"space": 0x20, "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "tab": 0x09, "enter": 0x0D,
+            "esc": 0x1B, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27}
+DEFAULT_KEYS = dict(k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="q")
+STOP_KEY_VK = 0x77   # F8
+
+
+def parse_key(name):
+    n = str(name or "").strip().lower()
+    if not n:
+        return 0
+    if n in VK_NAMES:
+        return VK_NAMES[n]
+    if re.fullmatch(r"f([1-9]|1[0-2])", n):
+        return 0x70 + int(n[1:]) - 1
+    if len(n) == 1:
+        return ord(n.upper())
+    return 0
+
+
+class Win32:
+    """Dünne Hülle um Windows-Funktionen (user32). Funktioniert nur unter Windows."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        self.ct, self.wt = ctypes, wintypes
+        self.u = ctypes.windll.user32
+        u = self.u
+        ULONG_PTR = ctypes.c_size_t
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
+
+        class _U(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+        self.INPUT, self.KB, self.MS, self.U = INPUT, KEYBDINPUT, MOUSEINPUT, _U
+        u.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u.GetForegroundWindow.restype = wintypes.HWND
+        u.GetAncestor.restype = wintypes.HWND
+        u.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        self.ENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        self._tl = threading.local()
+
+    def thread_dpi(self):
+        """Pro Thread auf echte Pixel umstellen (ohne die Oberfläche zu verändern)."""
+        if getattr(self._tl, "dpi", False):
+            return
+        try:
+            self.u.SetThreadDpiAwarenessContext(self.ct.c_void_p(-4))
+        except Exception:
+            pass
+        self._tl.dpi = True
+
+    def _text(self, hwnd):
+        buf = self.ct.create_unicode_buffer(256)
+        self.u.GetWindowTextW(hwnd, buf, 256)
+        return buf.value
+
+    def _cls(self, hwnd):
+        buf = self.ct.create_unicode_buffer(256)
+        self.u.GetClassNameW(hwnd, buf, 256)
+        return buf.value
+
+    def _rect(self, hwnd):
+        r = self.wt.RECT()
+        self.u.GetWindowRect(hwnd, ct_byref(self.ct, r))
+        return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+    def windows(self):
+        out = []
+
+        def cb(hwnd, lp):
+            if self.u.IsWindowVisible(hwnd) and not self.u.IsIconic(hwnd):
+                t = self._text(hwnd)
+                if t:
+                    out.append((int(hwnd), t, self._rect(hwnd)))
+            return True
+        self.u.EnumWindows(self.ENUMPROC(cb), 0)
+        return out
+
+    def is_window(self, hwnd):
+        return bool(self.u.IsWindow(hwnd))
+
+    def is_iconic(self, hwnd):
+        return bool(self.u.IsIconic(hwnd))
+
+    def client_rect(self, hwnd):
+        r = self.wt.RECT()
+        self.u.GetClientRect(hwnd, ct_byref(self.ct, r))
+        pt = self.wt.POINT(0, 0)
+        self.u.ClientToScreen(hwnd, ct_byref(self.ct, pt))
+        return pt.x, pt.y, r.right - r.left, r.bottom - r.top
+
+    def children(self, hwnd):
+        out = []
+
+        def cb(h, lp):
+            out.append((int(h), self._cls(h), self._text(h), self._rect(h)))
+            return True
+        self.u.EnumChildWindows(hwnd, self.ENUMPROC(cb), 0)
+        return out
+
+    def foreground_root(self):
+        fg = self.u.GetForegroundWindow()
+        return int(self.u.GetAncestor(fg, 2) or fg or 0)
+
+    def root_of(self, hwnd):
+        return int(self.u.GetAncestor(hwnd, 2) or hwnd)
+
+    def focus(self, hwnd):
+        if self.u.IsIconic(hwnd):
+            self.u.ShowWindow(hwnd, 9)
+        self.u.SetForegroundWindow(hwnd)
+
+    def key(self, vk, down):
+        scan = self.u.MapVirtualKeyW(vk, 0)
+        flags = 0x0008 | (0 if down else 0x0002)
+        un = self.U()
+        un.ki = self.KB(vk, scan, flags, 0, 0)
+        inp = self.INPUT(1, un)
+        self.u.SendInput(1, ct_byref(self.ct, inp), self.ct.sizeof(self.INPUT))
+
+    def mouse_move(self, x, y):
+        self.u.SetCursorPos(int(x), int(y))
+
+    def mouse_button(self, down):
+        mi = self.MS(0, 0, 0, 0x0002 if down else 0x0004, 0, 0)
+        un = self.U()
+        un.mi = mi
+        inp = self.INPUT(0, un)
+        self.u.SendInput(1, ct_byref(self.ct, inp), self.ct.sizeof(self.INPUT))
+
+    def async_key(self, vk):
+        return bool(self.u.GetAsyncKeyState(vk) & 0x8000)
+
+    def grab(self, left, top, w, h):
+        import mss
+        sct = getattr(self._tl, "sct", None)
+        if sct is None:
+            sct = self._tl.sct = mss.mss()
+        shot = sct.grab({"left": int(left), "top": int(top), "width": int(w), "height": int(h)})
+        return cv2.cvtColor(np.asarray(shot), cv2.COLOR_BGRA2BGR)
+
+
+def ct_byref(ct, obj):
+    return ct.byref(obj)
+
+
+class WinBackend:
+    """Gleiche Aufrufe wie Adb, aber über das BlueStacks-Fenster von Windows.
+    Bewegung: Tasten W/A/S/D (gehalten), Zielen/Schießen: Maus, Super/Gadget: Tasten."""
+    direct = True
+
+    def __init__(self, keys=None, crop=(0, 0, 0, 0), api=None):
+        self.api = api or Win32()
+        self.keys = dict(DEFAULT_KEYS)
+        self.keys.update(keys or {})
+        self.crop = tuple(crop)          # links, oben, rechts, unten (Pixel), zusätzlich zur Erkennung
+        self.serial = "Windows (BlueStacks-Fenster)"
+        self.hwnd = None
+        self.area = None
+        self.pressed = set()
+        self.last_ms = None
+        self.err = ""
+        self._area_t = 0.0
+        self._lock = threading.RLock()
+
+    # ---- Fenster -------------------------------------------------------------
+    def find(self):
+        self.api.thread_dpi()
+        best = None
+        for hwnd, title, (l, t, w, h) in self.api.windows():
+            if "bluestacks" in title.lower() and w > 300 and h > 200:
+                if best is None or w * h > best[1]:
+                    best = (hwnd, w * h)
+        if best is None:
+            self.hwnd, self.area = None, None
+            self.err = ("BlueStacks-Fenster nicht gefunden. BlueStacks muss geöffnet und nicht "
+                        "minimiert sein.")
+            return False
+        self.hwnd = best[0]
+        self._refresh_area(force=True)
+        self.err = ""
+        return True
+
+    def _refresh_area(self, force=False):
+        now = time.time()
+        if not force and now - self._area_t < 1.0 and self.area:
+            return self.area
+        self._area_t = now
+        rect = None
+        for h, cls, title, r in self.api.children(self.hwnd):
+            if ("plrnative" in cls.lower() or "android" in title.lower()) and r[2] > 200 and r[3] > 150:
+                if rect is None or r[2] * r[3] > rect[2] * rect[3]:
+                    rect = r
+        if rect is None:
+            rect = self.api.client_rect(self.hwnd)
+        l, t, w, h = rect
+        cl, ct_, cr, cb = self.crop
+        self.area = (l + cl, t + ct_, max(10, w - cl - cr), max(10, h - ct_ - cb))
+        return self.area
+
+    def focus(self):
+        if self.hwnd:
+            self.api.focus(self.hwnd)
+
+    def has_focus(self):
+        return bool(self.hwnd) and self.api.foreground_root() == self.api.root_of(self.hwnd)
+
+    # ---- gleiche Schnittstelle wie Adb ----------------------------------------------
+    def connect(self):
+        self.find()
+
+    def devices(self):
+        return [self.serial] if self.hwnd and self.api.is_window(self.hwnd) else []
+
+    def auto_connect(self):
+        return self.find(), []
+
+    def shell_out(self, cmd):
+        return BRAWL_PKG if "dumpsys" in cmd else ""      # im Fensterbetrieb nicht prüfbar
+
+    def screenshot(self):
+        self.api.thread_dpi()
+        t0 = time.perf_counter()
+        try:
+            if not self.hwnd or not self.api.is_window(self.hwnd) or self.api.is_iconic(self.hwnd):
+                if not self.find():
+                    return None
+            l, t, w, h = self._refresh_area()
+            img = self.api.grab(l, t, w, h)
+        except Exception as e:
+            self.err = f"Bild holen fehlgeschlagen: {e}"
+            return None
+        self.last_ms = int((time.perf_counter() - t0) * 1000)
+        return img
+
+    def _screen(self, x, y):
+        l, t, w, h = self.area
+        return l + max(2, min(w - 3, x)), t + max(2, min(h - 3, y))
+
+    def can_input(self):
+        return bool(self.hwnd and self.area and self.has_focus())
+
+    def tap(self, x, y):
+        if not self.can_input():
+            return
+        sx, sy = self._screen(x, y)
+        self.api.mouse_move(sx, sy)
+        time.sleep(0.03)
+        self.api.mouse_button(True)
+        time.sleep(0.05)
+        self.api.mouse_button(False)
+
+    def swipe(self, *a, **k):          # wird im Fensterbetrieb nicht benutzt
+        pass
+
+    # ---- Bewegung (Tasten halten) --------------------------------------------------
+    def _set_keys(self, want):
+        with self._lock:
+            for vk in list(self.pressed - want):
+                self.api.key(vk, False)
+                self.pressed.discard(vk)
+            for vk in want - self.pressed:
+                self.api.key(vk, True)
+                self.pressed.add(vk)
+
+    def set_move(self, ux, uy):
+        if not self.can_input():
+            self._set_keys(set())
+            return
+        k = self.keys
+        want = set()
+        if ux < -0.38:
+            want.add(parse_key(k["k_left"]))
+        if ux > 0.38:
+            want.add(parse_key(k["k_right"]))
+        if uy < -0.38:
+            want.add(parse_key(k["k_up"]))
+        if uy > 0.38:
+            want.add(parse_key(k["k_down"]))
+        want.discard(0)
+        self._set_keys(want | (self.pressed - self._move_vks()))
+
+    def _move_vks(self):
+        return {parse_key(self.keys[n]) for n in ("k_up", "k_left", "k_down", "k_right")}
+
+    def stop_move(self):
+        self._set_keys(self.pressed - self._move_vks())
+
+    def release_all(self):
+        self._set_keys(set())
+        try:
+            self.api.mouse_button(False)
+        except Exception:
+            pass
+
+    # ---- Zielen / Schießen / Fähigkeiten --------------------------------------------
+    def aim_attack(self, tx, ty):
+        if not self.can_input():
+            return
+        sx, sy = self._screen(tx, ty)
+        self.api.mouse_move(sx, sy)
+        self.api.mouse_button(True)
+        time.sleep(0.04)
+        self.api.mouse_button(False)
+
+    def aim_super(self, tx, ty):
+        if not self.can_input():
+            return
+        vk = parse_key(self.keys["k_super"])
+        if not vk:
+            return
+        sx, sy = self._screen(tx, ty)
+        self.api.mouse_move(sx, sy)
+        time.sleep(0.02)
+        self.api.key(vk, True)
+        time.sleep(0.06)
+        self.api.key(vk, False)
+
+    def press_gadget(self):
+        vk = parse_key(self.keys["k_gadget"])
+        if vk and self.can_input():
+            self.api.key(vk, True)
+            time.sleep(0.05)
+            self.api.key(vk, False)
+
+    def stop_pressed(self):
+        try:
+            return self.api.async_key(STOP_KEY_VK)
+        except Exception:
+            return False
+
+    def window_test(self):
+        """Speichert, was der Bot vom BlueStacks-Fenster sieht (zur Kontrolle)."""
+        img = self.screenshot()
+        if img is None:
+            return None, self.err or "Kein Bild"
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fenster_test.png")
+        ok, buf = cv2.imencode(".png", img)
+        if ok:
+            with open(path, "wb") as f:
+                f.write(buf.tobytes())
+        return img, path
+
+
+def ensure_mss(log=None):
+    """Installiert das Bildaufnahme-Paket 'mss', falls es fehlt. Gibt True zurück, wenn vorhanden."""
+    import importlib.util
+    if importlib.util.find_spec("mss") is not None:
+        return True
+    exe = sys.executable
+    if exe.lower().endswith("pythonw.exe"):
+        alt = exe[:-len("pythonw.exe")] + "python.exe"
+        if os.path.exists(alt):
+            exe = alt
+    try:
+        if log:
+            log("Installiere Bildaufnahme-Paket (mss) ...")
+        subprocess.run([exe, "-m", "pip", "install", "mss"], capture_output=True, timeout=180,
+                       creationflags=CREATE_NO_WINDOW)
+        importlib.invalidate_caches()
+        return importlib.util.find_spec("mss") is not None
+    except Exception as e:
+        if log:
+            log(f"✗ mss konnte nicht installiert werden: {e}")
+        return False
+
+
 class Tracker:
     """Verfolgt Gegner über mehrere Bilder: Position relativ zu mir, Geschwindigkeit, Leben."""
 
@@ -1505,6 +1892,8 @@ class Bot:
         self._strafe = (1, 0.0)
         self._last_gadget = 0.0
         self._last_seen_enemy = 0.0
+        self._moved = False
+        self._me_px = (0.0, 0.0)
         self.use_super = True
         self.mode = DEFAULT_MODE
         self.range_frac = 0.22
@@ -1589,14 +1978,44 @@ class Bot:
         if self.on_result:
             self.on_result(res)
 
+    def set_backend(self, kind, serial="", keys=None, crop=(0, 0, 0, 0)):
+        """'adb' (Handy-Eingabe über ADB) oder 'win' (Tastatur/Maus im BlueStacks-Fenster)."""
+        if kind == "win":
+            if isinstance(self.adb, WinBackend):
+                self.adb.keys.update(keys or {})
+                self.adb.crop = tuple(crop)
+            else:
+                try:
+                    self.adb = WinBackend(keys, crop)
+                except Exception as e:      # z. B. kein Windows
+                    self.log(f"✗ Fenster-Steuerung nicht möglich: {e}")
+        elif isinstance(self.adb, WinBackend):
+            self.adb.release_all()
+            self.adb = Adb(serial)
+
+    @property
+    def direct(self):
+        return bool(getattr(self.adb, "direct", False))
+
     def move(self, dx, dy, size, ms=250):
         n = math.hypot(dx, dy) or 1
         self._mv = (dx / n, dy / n, time.time())
+        self._moved = True
+        if self.direct:
+            self.adb.set_move(dx / n, dy / n)
+            return
         jx, jy = self.pt(JOYSTICK, size)
         r = JOY_RADIUS * size[0]
         self.adb.swipe(jx, jy, jx + dx / n * r, jy + dy / n * r, ms)
 
     def shoot(self, dx, dy, size, button=ATTACK, power=1.0):
+        if self.direct:
+            tx, ty = self._me_px[0] + dx, self._me_px[1] + dy
+            if button == SUPER:
+                self.adb.aim_super(tx, ty)
+            else:
+                self.adb.aim_attack(tx, ty)
+            return
         n = math.hypot(dx, dy) or 1
         bx, by = self.pt(button, size)
         r = AIM_RADIUS * size[0] * power
@@ -1615,12 +2034,17 @@ class Bot:
         try:
             old_serial = self.adb.serial
             ok, tried = self.adb.auto_connect()
-            if ok and self.adb.serial != old_serial and self.serial_cb:
+            if ok and not self.direct and self.adb.serial != old_serial and self.serial_cb:
                 self.serial_cb(self.adb.serial)
-            rep("ADB-Verbindung", ok, self.adb.serial if ok else
-                "Keine Verbindung (Ports probiert: " + ", ".join(map(str, tried[:8])) + "). "
-                "In BlueStacks unter Zahnrad > Erweitert steht die Adresse bei ADB "
-                "(z. B. 127.0.0.1:6610). Trage genau diese oben im Feld ADB-Adresse ein.")
+            if self.direct:
+                if ok:
+                    self.adb.focus()
+                rep("BlueStacks-Fenster", ok, "gefunden" if ok else self.adb.err)
+            else:
+                rep("ADB-Verbindung", ok, self.adb.serial if ok else
+                    "Keine Verbindung (Ports probiert: " + ", ".join(map(str, tried[:8])) + "). "
+                    "In BlueStacks unter Zahnrad > Erweitert steht die Adresse bei ADB "
+                    "(z. B. 127.0.0.1:6610). Trage genau diese oben im Feld ADB-Adresse ein.")
             if not ok:
                 self.s["connected"], self.s["ready"] = False, False
                 return False
@@ -1700,6 +2124,27 @@ class Bot:
 
     # ---- Spiellogik -------------------------------------------------------
     def step(self):
+        self._moved = False
+        try:
+            if self.direct:
+                if self.adb.stop_pressed():
+                    self.running = False
+                    self.log("F8 gedrückt - Bot gestoppt")
+                    return
+                if self.adb.hwnd and not self.adb.has_focus():
+                    self.adb.release_all()
+                    self.s["action"] = "BlueStacks nicht im Vordergrund - Eingaben pausiert"
+                    time.sleep(0.4)
+                    return
+            self._step_inner()
+        finally:
+            if self.direct and not self._moved:
+                try:
+                    self.adb.stop_move()
+                except Exception:
+                    pass
+
+    def _step_inner(self):
         img = self.adb.screenshot()
         if img is None:
             self.s["connected"] = False
@@ -1779,6 +2224,7 @@ class Bot:
         off = 70 * (w / 1920.0)
         gx, gy, gw = min(greens, key=lambda g: math.hypot(g[0] - w / 2, g[1] - h * 0.45))
         mx, my = gx, gy + off
+        self._me_px = (mx, my)
         self._me_maxw = max(self._me_maxw, gw)
         my_hp = max(0.0, min(1.0, gw / self._me_maxw)) if self._me_maxw else 1.0
         self.s["my_hp"] = my_hp
@@ -1893,13 +2339,19 @@ class Bot:
                   "speed": self._retreating or dist > want * 1.6,
                   "damage": dist < want * 1.3}.get(k, dist < want * 1.3)
             if ok:
-                bx, by = self.pt(GADGET, size)
-                self.adb.tap(bx, by)
+                if self.direct:
+                    self.adb.press_gadget()
+                else:
+                    bx, by = self.pt(GADGET, size)
+                    self.adb.tap(bx, by)
                 self._last_gadget = now
                 self.s["action"] = f"Gadget eingesetzt ({k})"
 
     def loop(self):
         self.adb.connect()
+        if self.direct:
+            self.adb.focus()
+            self.log("Fenstermodus: Zum Stoppen F8 drücken. Maus und Tastatur gehören dem Bot, solange er läuft.")
         self.log("Bot gestartet - Modus: " + self.mode)
         while self.running:
             if self.paused:
@@ -1912,6 +2364,11 @@ class Bot:
                 self.s["error"] = str(e)
                 self.log(f"Fehler: {e}")
                 time.sleep(1)
+        if self.direct:
+            try:
+                self.adb.release_all()
+            except Exception:
+                pass
         self.s["state"] = "–"
         self.s["action"] = "Gestoppt"
         self.log("Bot gestoppt")
@@ -1958,6 +2415,10 @@ class App(tk.Tk):
         st0 = self.cfg.get("stats") or {}
         self.stats = dict(wins=int(st0.get("wins", 0)), losses=int(st0.get("losses", 0)),
                           unknown=int(st0.get("unknown", 0)))
+        self.control = tk.StringVar(value=self.cfg.get("control") if self.cfg.get("control") in ("adb", "win") else "adb")
+        self.keyvars = {k: tk.StringVar(value=self.cfg.get(k) or DEFAULT_KEYS[k]) for k in DEFAULT_KEYS}
+        cr = self.cfg.get("crop") or [0, 0, 0, 0]
+        self.cropvars = [tk.StringVar(value=str(cr[i] if i < len(cr) else 0)) for i in range(4)]
         lo0 = self.cfg.get("loadouts") or {}
         self.loadouts = {str(k): v for k, v in lo0.items() if isinstance(v, dict)}
         self.gears = []
@@ -2162,6 +2623,7 @@ class App(tk.Tk):
         self._build_control_tab()
         self._build_brawler_tab()
         self._build_status_tab()
+        self._build_settings_tab()
         self._build_update_tab()
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         self.apply_theme()
@@ -2361,6 +2823,76 @@ class App(tk.Tk):
         ttk.Button(self.tab_status, text="Statistik zurücksetzen (Siege / Niederlagen)",
                    command=self.reset_stats).pack(fill="x", pady=(8, 0))
 
+    def _build_settings_tab(self):
+        t = self._page("Einstellungen")
+        c1 = self.card(t, "Steuerungsart")
+        ttk.Radiobutton(c1, text="Fenster-Steuerung (Tastatur und Maus) – schnell, empfohlen",
+                        value="win", variable=self.control, style="Card.TRadiobutton",
+                        command=self.on_control).pack(anchor="w")
+        ttk.Label(c1, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Bild direkt vom BlueStacks-Fenster, Laufen und Zielen gleichzeitig. Das Fenster muss "
+            "sichtbar im Vordergrund sein. Solange der Bot läuft, gehören Maus und Tastatur dem Bot. "
+            "Zum Stoppen F8 drücken.")).pack(anchor="w", padx=(26, 0), pady=(0, 8))
+        ttk.Radiobutton(c1, text="ADB (wie bisher) – langsamer, aber im Hintergrund",
+                        value="adb", variable=self.control, style="Card.TRadiobutton",
+                        command=self.on_control).pack(anchor="w")
+
+        c2 = self.card(t, "Tastenbelegung (Fenster-Steuerung)")
+        g = ttk.Frame(c2, style="Card.TFrame")
+        g.pack(fill="x")
+        names = [("k_up", "Hoch"), ("k_left", "Links"), ("k_down", "Runter"), ("k_right", "Rechts"),
+                 ("k_super", "Super"), ("k_gadget", "Gadget")]
+        for i, (k, label) in enumerate(names):
+            r, c = divmod(i, 3)
+            ttk.Label(g, text=label, style="Card.TLabel").grid(row=r, column=c * 2, sticky="w", padx=(0, 6), pady=3)
+            ttk.Entry(g, textvariable=self.keyvars[k], width=7).grid(row=r, column=c * 2 + 1, padx=(0, 18), pady=3)
+            self.keyvars[k].trace_add("write", lambda *a: self.after_idle(self._sync_bot))
+        ttk.Label(c2, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Angriff = linke Maustaste, gezielt wird mit dem Mauszeiger. Die Tasten müssen zu "
+            "deiner BlueStacks-Steuerung für Brawl Stars passen (Tastatur-Symbol in BlueStacks). "
+            "Erlaubt: ein Buchstabe oder eine Zahl, space, shift, ctrl, alt, tab, F1–F12."
+            )).pack(anchor="w", pady=(8, 0))
+
+        c3 = self.card(t, "BlueStacks-Fenster")
+        ttk.Label(c3, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Das Spielbild wird automatisch gefunden. Falls Ränder mitgenommen werden, kannst du "
+            "hier Pixel abschneiden. Mit „Fenster testen“ siehst du, was der Bot sieht "
+            "(Datei fenster_test.png).")).pack(anchor="w", pady=(0, 8))
+        row = ttk.Frame(c3, style="Card.TFrame")
+        row.pack(fill="x")
+        for i, label in enumerate(("Links", "Oben", "Rechts", "Unten")):
+            ttk.Label(row, text=label, style="Card.TLabel").pack(side="left", padx=(0, 4))
+            ttk.Entry(row, textvariable=self.cropvars[i], width=5).pack(side="left", padx=(0, 14))
+            self.cropvars[i].trace_add("write", lambda *a: self.after_idle(self._sync_bot))
+        ttk.Button(c3, text="Fenster testen", style="Accent.TButton", command=self.window_test).pack(
+            fill="x", pady=(10, 0))
+
+    def on_control(self):
+        if self.control.get() == "win":
+            threading.Thread(target=lambda: ensure_mss(self.log), daemon=True).start()
+            self.log("Steuerung: Fenster (Tastatur/Maus). F8 stoppt den Bot.")
+        else:
+            self.log("Steuerung: ADB")
+        self._sync_bot()
+
+    def window_test(self):
+        if self.control.get() != "win":
+            messagebox.showinfo("Fenster testen", "Wähle oben zuerst die Fenster-Steuerung.")
+            return
+
+        def work():
+            if not ensure_mss(self.log):
+                return
+            b = self.get_bot()
+            img, info = b.adb.window_test()
+            if img is None:
+                self.log("✗ " + info)
+            else:
+                h, w = img.shape[:2]
+                state, _ = b.get_state(img)
+                self.log(f"✓ Fenster gesehen: {w}x{h} px, Zustand: {state}. Bild: fenster_test.png")
+        threading.Thread(target=work, daemon=True).start()
+
     def _build_update_tab(self):
         t3 = self._page("Updates")
         self.upd_page = t3
@@ -2424,6 +2956,15 @@ class App(tk.Tk):
         self._sync_bot()
         return self.bot
 
+    def _crop(self):
+        out = []
+        for v in self.cropvars:
+            try:
+                out.append(max(0, int(float(v.get().strip() or 0))))
+            except ValueError:
+                out.append(0)
+        return tuple(out)
+
     def _loadout(self):
         return self.loadouts.get(str(self.brawler_id), {})
 
@@ -2437,7 +2978,10 @@ class App(tk.Tk):
         g = lo.get("gadget") or {}
         b.gadget_kind = gadget_kind((g.get("desc", "") + " " + g.get("name", ""))) if g.get("name") else ""
         b.apply_mode(self.mode_var.get())
-        b.adb.serial = self.serial.get().strip()
+        b.set_backend(self.control.get(), self.serial.get().strip(),
+                      {k: v.get().strip() for k, v in self.keyvars.items()}, self._crop())
+        if not b.direct:
+            b.adb.serial = self.serial.get().strip()
         b.range_frac = self.dist.get()
         b.use_super = self.sup.get()
 
@@ -2475,6 +3019,11 @@ class App(tk.Tk):
             self.log(("✓ " if ok else "✗ ") + label + (" - " + detail if detail else ""))
 
         def work():
+            if b.direct and not ensure_mss(self.log):
+                self.log("✗ Nicht bereit - das Paket mss fehlt (Internet nötig).")
+                self.preparing = False
+                self.after(0, lambda: self.btn_ready.config(state="normal"))
+                return
             ok = b.prepare(cb)
             self.log("Bereit!" if ok else "Nicht bereit - siehe oben.")
             if ok and self.auto_start.get() and not b.running:
@@ -2493,7 +3042,14 @@ class App(tk.Tk):
         b.running = True
         b.paused = False
         b.s["started"] = time.time()
-        threading.Thread(target=b.loop, daemon=True).start()
+
+        def run():
+            if b.direct and not ensure_mss(self.log):
+                self.log("✗ Start abgebrochen - das Paket mss fehlt (Internet nötig).")
+                b.running = False
+                return
+            b.loop()
+        threading.Thread(target=run, daemon=True).start()
 
     def toggle_pause(self):
         if self.bot and self.bot.running:
@@ -2504,13 +3060,18 @@ class App(tk.Tk):
         def work():
             b = self.get_bot()
             try:
+                if b.direct and not ensure_mss(self.log):
+                    raise RuntimeError("Paket mss fehlt")
                 b.adb.connect()
                 ok = b.adb.serial in b.adb.devices()
             except Exception as e:
                 ok = False
                 self.log(f"Verbindungsfehler: {e}")
             b.s["connected"] = ok
-            self.log("✓ ADB verbunden" if ok else "✗ ADB nicht verbunden")
+            if b.direct:
+                self.log("✓ BlueStacks-Fenster gefunden" if ok else "✗ " + (b.adb.err or "Fenster nicht gefunden"))
+            else:
+                self.log("✓ ADB verbunden" if ok else "✗ ADB nicht verbunden")
         threading.Thread(target=work, daemon=True).start()
 
     # ---- Updates -----------------------------------------------------------------
@@ -2587,7 +3148,9 @@ class App(tk.Tk):
     # ---- Ping, Statistik ------------------------------------------------------
     def _ping_tick(self):
         b = self.bot
-        if b and b.s.get("connected") and not self.preparing:
+        if b and b.direct:
+            self.ping_ms = b.adb.last_ms if b.s.get("connected") else None
+        elif b and b.s.get("connected") and not self.preparing:
             if not self._pinging:
                 self._pinging = True
                 ser = b.adb.serial
@@ -3216,7 +3779,8 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts))
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(),
+                           crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
         if self.bot:
