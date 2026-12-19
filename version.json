@@ -1,5 +1,5 @@
 {
-  "version": "1.42.0",
+  "version": "1.43.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Gegner-Bilder sammeln: kleine Ausschnitte der Figuren plus Brawler-Liste aus dem Kampfprotokoll, als Grundlage für die echte Brawler-Erkennung. ZIP-Knopf in Einstellungen → Fehlersuche."
+  "notes": "Geschossen ausweichen: Die KI erkennt fliegende Geschosse, rechnet die Flugbahn aus und geht rechtzeitig zur Seite. Schalter in Einstellungen → Verhalten → Ausweichen."
 }

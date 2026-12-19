@@ -30,7 +30,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.42.0"
+VERSION = "1.43.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1798,7 +1798,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
                         k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift",
-                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, collect=True, trophy_result=True, fast_input=False, aimbot=True, pro_use=True, pro_region=None)
+                        stats=dict(wins=0, losses=0, unknown=0), learn=True, record=True, collect=True, trophy_result=True, fast_input=False, aimbot=True, dodge_proj=True, pro_use=True, pro_region=None)
 
 
 def load_settings():
@@ -3543,6 +3543,104 @@ def estimate_shift(prev, cur):
     return best
 
 
+def find_moving_dots(prev, cur, sx, sy):
+    """Kleine Flecken, die gegenüber dem (um die Kameraverschiebung ausgerichteten) letzten Bild heller wurden:
+    Kandidaten für Geschosse. Gibt Liste (x, y, Fläche) in kleinen Bildpixeln zurück."""
+    M = np.float32([[1, 0, sx], [0, 1, sy]])
+    pa = cv2.warpAffine(prev, M, (cur.shape[1], cur.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    d = cv2.GaussianBlur(cv2.subtract(cur, pa), (3, 3), 0)
+    m = (d > 34).astype(np.uint8)
+    mg = 4
+    m[:mg, :] = 0
+    m[-mg:, :] = 0
+    m[:, :mg] = 0
+    m[:, -mg:] = 0
+    n, _lab, st, cen = cv2.connectedComponentsWithStats(m)
+    return [(float(cen[i][0]), float(cen[i][1]), int(st[i, 4])) for i in range(1, n) if 3 <= st[i, 4] <= 160
+            and max(st[i, 2], st[i, 3]) <= 26]
+
+
+class ProjTracker:
+    """Verfolgt kleine helle Flecken in Weltkoordinaten. Ein Fleck, der in mindestens 3 Bildern geradeaus und schnell
+    fliegt, gilt als Geschoss."""
+    VMIN, VMAX = 0.16, 1.5               # Bildbreiten pro Sekunde
+
+    def __init__(self):
+        self.tr = []
+        self._n = 1
+
+    def reset(self):
+        self.tr, self._n = [], 1
+
+    def update(self, dots, now, w, skip=()):
+        """dots: [(wx, wy)] in Weltkoordinaten (Pixel im großen Bild). skip: [(wx, wy, r)] Bereiche, die nicht zählen.
+        Gibt die Liste gültiger Geschosse zurück: dict(x, y, vx, vy, n)."""
+        used = set()
+        for tr in self.tr:
+            tr["seen"] = False
+        dots = [d for d in dots if not any(math.hypot(d[0] - sx_, d[1] - sy_) < r_ for sx_, sy_, r_ in skip)]
+        for tr in sorted(self.tr, key=lambda t: -t["n"]):
+            lt, lx, ly = tr["pts"][-1]
+            dt = now - lt
+            if dt <= 0 or dt > 0.5:
+                continue
+            if tr["n"] >= 2:
+                px_, py_ = lx + tr["v"][0] * dt, ly + tr["v"][1] * dt
+                gate = 0.045 * w + 0.12 * math.hypot(*tr["v"]) * dt
+            else:
+                px_, py_, gate = lx, ly, 0.14 * w
+            best, bd = None, gate
+            for i, (dx_, dy_) in enumerate(dots):
+                if i in used:
+                    continue
+                d_ = math.hypot(dx_ - px_, dy_ - py_)
+                if d_ < bd:
+                    best, bd = i, d_
+            if best is None:
+                continue
+            used.add(best)
+            tr["pts"].append((now, dots[best][0], dots[best][1]))
+            tr["pts"] = tr["pts"][-5:]
+            tr["n"] += 1
+            tr["seen"] = True
+            t0, x0, y0 = tr["pts"][0]
+            tl, xl, yl = tr["pts"][-1]
+            if tl - t0 > 0.05:
+                tr["v"] = ((xl - x0) / (tl - t0), (yl - y0) / (tl - t0))
+        for i, (dx_, dy_) in enumerate(dots):
+            if i not in used:
+                self.tr.append(dict(id=self._n, pts=[(now, dx_, dy_)], v=(0.0, 0.0), n=1, seen=True))
+                self._n += 1
+        self.tr = [t for t in self.tr if t["seen"] or now - t["pts"][-1][0] < 0.35][-60:]
+        out = []
+        for tr in self.tr:
+            if tr["n"] < 3 or now - tr["pts"][-1][0] > 0.3:
+                continue
+            vx, vy = tr["v"]
+            sp = math.hypot(vx, vy) / w
+            if not (self.VMIN <= sp <= self.VMAX):
+                continue
+            t0, x0, y0 = tr["pts"][0]
+            ok = True
+            for t_, x_, y_ in tr["pts"][1:-1]:                       # alle Punkte nah an der Geraden?
+                f = (t_ - t0)
+                if math.hypot(x0 + vx * f - x_, y0 + vy * f - y_) > 0.025 * w:
+                    ok = False
+                    break
+            if ok:                                                    # jedes Teilstück muss gleich schnell und in dieselbe Richtung gehen
+                vn = math.hypot(vx, vy) or 1.0
+                for (ta, xa, ya), (tb, xb, yb) in zip(tr["pts"][:-1], tr["pts"][1:]):
+                    dts = tb - ta
+                    seg = math.hypot(xb - xa, yb - ya)
+                    if dts <= 0 or seg / dts < 0.6 * self.VMIN * w or ((xb - xa) * vx + (yb - ya) * vy) / (seg * vn + 1e-9) < 0.7:
+                        ok = False
+                        break
+            if ok:
+                tl, xl, yl = tr["pts"][-1]
+                out.append(dict(x=xl, y=yl, vx=vx, vy=vy, n=tr["n"], t=tl))
+        return out
+
+
 class Recorder:
     """Merkt sich die letzten Bilder und speichert sie bei Fehlern (besiegt, viel Schaden, festgefahren)."""
 
@@ -3788,6 +3886,11 @@ class Bot:
         self._nofocus_t = None
         self._nofocus_logged = False
         self._style_logged = set()
+        self._proj_tr = ProjTracker()
+        self._proj = []
+        self._shift_info = None
+        self._proj_log = 0.0
+        self.dodge_proj = True
         self._blk_ev = []
         self._last_recover = 0.0
         self.pro_use = True
@@ -3860,6 +3963,8 @@ class Bot:
         self._cube_goal = None            # (wx, wy, seit, beste_Distanz)
         self._cube_skip = []              # unerreichbare Würfel: (wx, wy, bis)
         self._style_logged = set()
+        self._proj_tr.reset()
+        self._proj = []
         self._cubes_n = 0
         self._tw = None
         self._ctx = []
@@ -4139,6 +4244,43 @@ class Bot:
         self.move(rx, ry, size, 300)
         return True
 
+    def _proj_update(self, img, now, w, mx, my):
+        """Sucht Geschosse im Bild und merkt die, die auf mich zufliegen (relative Lage, Weltgeschwindigkeit)."""
+        info = self._shift_info
+        if not self.dodge_proj or info is None:
+            self._proj = []
+            return
+        prev, cur, sx, sy = info
+        dots = find_moving_dots(prev, cur, sx, sy)
+        if len(dots) > 40:                                  # Bild wackelt oder Effekte überall: nichts glauben
+            self._proj = []
+            return
+        h_, w_ = img.shape[:2]
+        x0f, y0f = int(0.20 * w_), int(0.12 * h_)
+        cx, cy = self._cam
+        world = [(x0f + d[0] * SHRINK - mx + cx, y0f + d[1] * SHRINK - my + cy) for d in dots]
+        skip = [(cx, cy, 0.055 * w)]                         # um die eigene Figur herum
+        for t_ in self.tracker.tracks:
+            if t_["seen"] or now - t_["t"] < 0.4:
+                skip.append((t_["wpos"][0], t_["wpos"][1], 0.06 * w))
+        projs = self._proj_tr.update(world, now, w, skip)
+        keep = []
+        for p_ in projs:
+            rx, ry = p_["x"] - cx, p_["y"] - cy                    # relativ zu mir jetzt
+            vx, vy = p_["vx"], p_["vy"]
+            d0 = math.hypot(rx, ry)
+            if d0 > 0.6 * w or d0 < 0.03 * w:
+                continue
+            if rx * vx + ry * vy >= 0:                            # fliegt weg von mir (zum Beispiel mein eigener Schuss)
+                continue
+            keep.append(dict(rx=rx, ry=ry, vx=vx, vy=vy))
+        self._proj = keep
+        if keep:
+            self._m["proj"] = self._m.get("proj", 0) + 1
+            if now - self._proj_log > 5.0:
+                self._proj_log = now
+                self.log(f"Geschoss erkannt - weiche aus ({len(keep)})")
+
     def _pen(self, hx, hy, w, now):
         """Wie gefährlich ist es, in Richtung (hx, hy) zu laufen? Nähe zu Gegnern (besonders mehreren) und gemerkte Wände."""
         L2 = 0.18 * w                                      # so weit schaut die Wegwahl voraus
@@ -4152,6 +4294,20 @@ class Bot:
             start = min(d0, cl)
             if dmin < start:
                 pen += e["k"] * 1.5 * (start - dmin) / cl
+        if self._proj:                                      # fliegende Geschosse: Bahn nicht kreuzen
+            sp = self._speed(w)
+            R = 0.05 * w
+            for p_ in self._proj:
+                best = 1e9
+                for k in range(1, 21):
+                    t = 0.05 * k
+                    dx_ = p_["rx"] + (p_["vx"] - hx * sp) * t
+                    dy_ = p_["ry"] + (p_["vy"] - hy * sp) * t
+                    d_ = math.hypot(dx_, dy_)
+                    if d_ < best:
+                        best = d_
+                if best < R:
+                    pen += 1.8 * (1.0 - best / R)
         cx, cy = self._cam
         reach = 0.13 * w
         for wx, wy, t in self._walls:
@@ -4167,7 +4323,7 @@ class Bot:
     def _steer(self, ux, uy, w, now):
         """Wählt aus 16 Richtungen die beste: möglichst nah an der Absicht, aber nicht in Gegnergruppen, nicht in
         bekannte Wände, mit Vorliebe für die bisherige Richtung (kein Zittern)."""
-        if not self._steer_on or not (self._threats or self._walls):
+        if not self._steer_on or not (self._threats or self._walls or self._proj):
             return ux, uy
         base_pen = self._pen(ux, uy, w, now)
         pc = self._prev_cmd
@@ -4257,6 +4413,7 @@ class Bot:
             return
         dtc = now - prev[1]
         measured = False
+        self._shift_info = None
         if 0.03 < dtc < 0.8:                              # Eigenweg aus Bildverschiebung + Verschiebung der Figur im Bild
             sx0, sy0, resp0 = estimate_shift(prev[0], gray)
             if resp0 >= 0.5:
@@ -4264,6 +4421,7 @@ class Bot:
                 dy_ = -sy0 * float(SHRINK) + ((self._me_px[1] - pme[1]) if pme else 0.0)
                 self._cam = (self._cam[0] + dx_, self._cam[1] + dy_)
                 measured = True
+                self._shift_info = (prev[0], gray, sx0, sy0)
         if not measured and cmd is not None and 0.03 < dtc < 0.8 and now - cmd[2] < 0.7 \
                 and not (self._blocked and now < self._blocked[2]):
             sp = self._speed(w) * dtc                      # nicht messbar: Befehl annehmen
@@ -4639,6 +4797,10 @@ class Bot:
             self._motion(img, now, w)
         except Exception:
             self._prev_gray = None
+        try:
+            self._proj_update(img, now, w, mx, my)
+        except Exception:
+            self._proj = []
         try:
             self._gas = find_gas(img, (mx, my))
         except Exception:
@@ -5017,6 +5179,7 @@ class App(tk.Tk):
         self.trophy_result = tk.BooleanVar(value=bool(self.cfg.get("trophy_result", True)))
         self.fast_input = tk.BooleanVar(value=bool(self.cfg.get("fast_input", False)))
         self.aimbot = tk.BooleanVar(value=bool(self.cfg.get("aimbot", True)))
+        self.dodge_proj = tk.BooleanVar(value=bool(self.cfg.get("dodge_proj", True)))
         self.pro_use = tk.BooleanVar(value=bool(self.cfg.get("pro_use", True)))
         self.pro_region = self.cfg.get("pro_region") if isinstance(self.cfg.get("pro_region"), list) and len(self.cfg.get("pro_region")) == 4 else None
         self.pro_live = False
@@ -5979,6 +6142,13 @@ class App(tk.Tk):
         ttk.Label(ca, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
             "Wählt unter allen Gegnern in Reichweite den, der am besten zu treffen ist (verletzt, nah, läuft gleichmäßig), "
             "schätzt die Laufrichtung aus mehreren Bildern und schießt etwas schneller nacheinander. Gilt ab dem nächsten Start.")).pack(anchor="w", pady=(4, 0))
+        cd = self.card(fv, "Ausweichen")
+        ttk.Checkbutton(cd, text="Geschossen ausweichen: fliegende Geschosse erkennen und seitlich aus der Bahn gehen",
+                        variable=self.dodge_proj, style="Card.TCheckbutton",
+                        command=lambda: (self._sync_bot(), self._save())).pack(anchor="w")
+        ttk.Label(cd, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Erkennt kleine helle Flecken, die schnell geradeaus auf dich zufliegen, und rechnet aus, ob sie dich treffen "
+            "würden. Wenn ja, läuft die KI zur Seite. Im Protokoll steht „Geschoss erkannt - weiche aus“.")).pack(anchor="w", pady=(4, 0))
         cf = self.card(fv, "Eingabe-Tempo")
         ttk.Checkbutton(cf, text="Schnell-Modus: kürzere Pausen bei Schüssen und Fähigkeiten", variable=self.fast_input,
                         style="Card.TCheckbutton", command=self._save).pack(anchor="w")
@@ -6205,6 +6375,7 @@ class App(tk.Tk):
         INPUT_SCALE = 0.5 if self.fast_input.get() else 1.0
         b.learn = self.learn.get()
         b.aimbot = self.aimbot.get()
+        b.dodge_proj = self.dodge_proj.get()
         b.pro_use = self.pro_use.get()
         b.record = self.record.get()
         b.collect = self.collect.get()
@@ -7332,7 +7503,7 @@ class App(tk.Tk):
                            theme=self.theme, b_sort=self.sort_var.get(),
                            player_tag=self.player_tag, api_key=self.api_key,
                            use_proxy=self.use_proxy, trophies=self.trophies,
-                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), collect=self.collect.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(), aimbot=self.aimbot.get(), pro_use=self.pro_use.get(), pro_region=self.pro_region,
+                           stats=self.stats, loadouts=self.loadouts, control=self.control.get(), learn=self.learn.get(), record=self.record.get(), collect=self.collect.get(), trophy_result=self.trophy_result.get(), fast_input=self.fast_input.get(), aimbot=self.aimbot.get(), dodge_proj=self.dodge_proj.get(), pro_use=self.pro_use.get(), pro_region=self.pro_region,
                            crop=self._crop(), **{k: v.get().strip() for k, v in self.keyvars.items()}))
 
     def on_close(self, restart=False):
