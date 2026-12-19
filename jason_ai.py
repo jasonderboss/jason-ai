@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.36.0"
+VERSION = "1.37.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -4753,6 +4753,8 @@ class App(tk.Tk):
         except tk.TclError:
             pass
         self.configure(bg=P["bg"])
+        if hasattr(self, "upd_icon"):
+            self._draw_update_icon()
         st.configure(".", background=P["bg"], foreground=P["fg"], fieldbackground=P["input"],
                      bordercolor=P["border"], lightcolor=P["bg"], darkcolor=P["bg"],
                      troughcolor=P["input"], focuscolor=P["bg"], font=("Segoe UI", 10))
@@ -4919,17 +4921,13 @@ class App(tk.Tk):
         self.btn_light.pack(side="left", padx=(0, 4))
         self.btn_dark = ttk.Button(right, text="Dunkel", command=lambda: self.set_theme("dark"))
         self.btn_dark.pack(side="left")
+        self.upd_icon = tk.Canvas(left, width=34, height=34, highlightthickness=0, bd=0, cursor="hand2")
+        self.upd_icon.bind("<Button-1>", lambda e: self.show_update_page())
+        self._draw_update_icon()
         self.pill = ttk.Label(head, text="● Noch nicht verbunden", style="Pill.TLabel")
         self.pill.pack(side="right", padx=(10, 16))
-        self.ping_lbl = ttk.Label(head, text="Ping –", style="Pill.TLabel")
+        self.ping_lbl = ttk.Label(head, text="Ping –", style="Pill.TLabel", width=9)
         self.ping_lbl.pack(side="right")
-
-        # Update-Hinweis: nur sichtbar, wenn es wirklich ein Update gibt
-        self.banner = ttk.Frame(self, style="Banner.TFrame", padding=(14, 8))
-        self.banner_txt = tk.StringVar(value="")
-        ttk.Label(self.banner, textvariable=self.banner_txt, style="Banner.TLabel").pack(side="left")
-        ttk.Button(self.banner, text="Jetzt installieren", style="Go.TButton",
-                   command=self.install_now).pack(side="right")
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=18, pady=(8, 18))
@@ -4941,6 +4939,7 @@ class App(tk.Tk):
         self._build_settings_tab()
         self._build_wissen_tab()
         self._build_update_tab()
+        self.tabs.hide(self.upd_page)                 # Updates-Seite ist nur bei einem Update sichtbar
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         self.apply_theme()
         self.on_dist()
@@ -5712,6 +5711,11 @@ class App(tk.Tk):
             "Muss zur BlueStacks-Steuerung passen. Gezielt wird mit der Maus. Angriff leer = linke Maustaste."
             )).pack(anchor="w", pady=(6, 0))
 
+        cu = self.card(ff, "Updates")
+        ttk.Label(cu, text=f"Installiert: {VERSION}. Das blaue Zeichen oben rechts erscheint, wenn es ein Update gibt.",
+                  style="CardMuted.TLabel", wraplength=540, justify="left").pack(anchor="w")
+        ttk.Button(cu, text="Jetzt nach Updates suchen / Update aus Datei", command=self.show_update_page).pack(
+            fill="x", pady=(8, 0))
         c4 = self.card(ff, "Fehlersuche")
         ttk.Checkbutton(c4, text="Bei Fehlern Bildfolgen aufnehmen (besiegt, viel Schaden, festgefahren)",
                         variable=self.record, style="Card.TCheckbutton",
@@ -6138,18 +6142,36 @@ class App(tk.Tk):
             return
         self.after(0, lambda: self._set_update(info if newer else None))
 
+    def _draw_update_icon(self):
+        c = self.upd_icon
+        c.configure(bg=self.P["bg"] if hasattr(self, "P") else THEMES["dark"]["bg"])
+        c.delete("all")
+        c.create_oval(2, 2, 32, 32, fill="#2f9be8", outline="")
+        c.create_line(17, 9, 17, 21, fill="#ffffff", width=3)
+        c.create_line(11, 16, 17, 22, 23, 16, fill="#ffffff", width=3)
+        c.create_line(10, 26, 24, 26, fill="#ffffff", width=3)
+
+    def show_update_page(self):
+        try:
+            self.tabs.add(self.upd_page)
+        except tk.TclError:
+            pass
+        self.tabs.select(self.upd_page)
+
     def _set_update(self, info):
         self.update_info = info
         if info:
-            self.banner_txt.set(f"⬆  Update {info['version']} verfügbar")
-            self.banner.pack(fill="x", padx=18, pady=(6, 0), before=self.tabs)
-            self.tabs.tab(self.upd_page, text="Updates ●")
+            self.upd_icon.pack(side="left", padx=(10, 0), pady=(6, 0))
+            self.tabs.add(self.upd_page)
+            self.tabs.tab(self.upd_page, text="Update")
             self.upd_text.set(f"⬆ Neue Version {info['version']} ist verfügbar.")
             self.upd_notes.set(info.get("notes", "") or "Verbesserungen und Fehlerbehebungen.")
             self.upd_new.pack(fill="x", before=self.upd_row)
         else:
-            self.banner.pack_forget()
-            self.tabs.tab(self.upd_page, text="Updates")
+            self.upd_icon.pack_forget()
+            if str(self.tabs.select()) == str(self.upd_page):
+                self.tabs.select(0)
+            self.tabs.hide(self.upd_page)
             self.upd_new.pack_forget()
             self.upd_text.set(f"✓ Du hast die neueste Version ({VERSION}).")
 

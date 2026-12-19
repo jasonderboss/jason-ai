@@ -1,5 +1,5 @@
 {
-  "version": "1.36.0",
+  "version": "1.37.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Nach „Verlassen“ klickt der Bot Ergebnis- und Weiter-Bildschirme selbst weg (Knopf-Erkennung gelb, grün, blau; sonst Tippen unten Mitte), damit das nächste Match startet."
+  "notes": "Update-Zeichen wie bei BlueStacks: ein runder blauer Pfeil neben dem Titel, nur wenn es ein Update gibt. Ohne Update ist nichts zu sehen."
 }
