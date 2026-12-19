@@ -1,5 +1,5 @@
 {
-  "version": "1.8.2",
+  "version": "1.8.3",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Brawler-Menü: Anzeige der Anzahl, Buzz Lightyear und Rsus ausgeblendet."
+  "notes": "Brawler per Namen suchen (Steuerung) und mit Enter auswählen."
 }

@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.8.2"
+VERSION = "1.8.3"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1068,6 +1068,17 @@ class App(tk.Tk):
                   font=("Segoe UI", 11, "bold")).pack(anchor="w")
         ttk.Label(tf, textvariable=self.ctl_cls, style="CardMuted.TLabel").pack(anchor="w")
         ttk.Button(g, text="Ändern", command=lambda: self.tabs.select(1)).grid(row=1, column=2, padx=(10, 0))
+        ttk.Label(g, text="Brawler suchen", style="Card.TLabel").grid(row=2, column=0, sticky="w",
+                                                                        padx=(0, 16), pady=(8, 0))
+        self.pick_var = tk.StringVar()
+        self.pick_cb = ttk.Combobox(g, textvariable=self.pick_var, values=[])
+        self.pick_cb.grid(row=2, column=1, columnspan=2, sticky="ew", pady=(8, 0))
+        self.pick_cb.bind("<KeyRelease>", self._pick_typed)
+        self.pick_cb.bind("<Return>", lambda e: self.pick_brawler(self.pick_var.get()))
+        self.pick_cb.bind("<<ComboboxSelected>>", lambda e: self.pick_brawler(self.pick_var.get()))
+        self.pick_hint = tk.StringVar(value="Name eintippen und Enter drücken – oder aus der Liste wählen.")
+        ttk.Label(g, textvariable=self.pick_hint, style="CardMuted.TLabel").grid(
+            row=3, column=1, columnspan=2, sticky="w", pady=(2, 0))
 
         c3 = self.card(t1, "3 · Verhalten")
         r = ttk.Frame(c3, style="Card.TFrame")
@@ -1124,7 +1135,9 @@ class App(tk.Tk):
         bar.pack(fill="x", pady=(0, 10))
         self.b_search = tk.StringVar()
         self.b_search.trace_add("write", lambda *a: self.filter_brawlers())
-        ttk.Entry(bar, textvariable=self.b_search).pack(side="left", fill="x", expand=True)
+        ent = ttk.Entry(bar, textvariable=self.b_search)
+        ent.pack(side="left", fill="x", expand=True)
+        ent.bind("<Return>", lambda e: self.pick_brawler(self.b_search.get()))
         ttk.Button(bar, text="Neu laden", command=self.reload_brawlers).pack(side="left", padx=(8, 0))
         bar2 = ttk.Frame(t_b)
         bar2.pack(fill="x", pady=(0, 8))
@@ -1135,7 +1148,7 @@ class App(tk.Tk):
         ttk.Button(bar2, text="Trophäen laden …", command=self.trophy_dialog).pack(side="right")
         self.b_count = tk.StringVar(value="")
         ttk.Label(bar2, textvariable=self.b_count, style="Muted.TLabel").pack(side="right", padx=(0, 12))
-        ttk.Label(t_b, text="Suche nach Name, Klasse oder Seltenheit (z. B. Tank, Sniper, Legendär)",
+        ttk.Label(t_b, text="Suchfeld oben: Name, Klasse oder Seltenheit eintippen (z. B. Tank, Legendär). Enter wählt den ersten Treffer.",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
 
         wrap = ttk.Frame(t_b, style="Card.TFrame", padding=8)
@@ -1441,6 +1454,7 @@ class App(tk.Tk):
         if miss:
             txt += "\nAus deiner Liste nicht gefunden (evtl. anderer Name): " + ", ".join(miss[:12])
         self.b_status.set(txt)
+        self.pick_cb.configure(values=[b["name"] for b in lst])
         self._update_selection_view()
         threading.Thread(target=self._load_images, args=(list(lst),), daemon=True).start()
 
@@ -1497,6 +1511,36 @@ class App(tk.Tk):
             i += 1
         total = len(self.brawlers)
         self.b_count.set(f"{total} Brawler" if i == total else f"{i} von {total} Brawlern")
+
+    def _match_brawlers(self, text):
+        q = norm_name(text)
+        if not q:
+            return []
+        exact = [b for b in self.brawlers if norm_name(b["name"]) == q]
+        starts = [b for b in self.brawlers if norm_name(b["name"]).startswith(q) and b not in exact]
+        inside = [b for b in self.brawlers if q in norm_name(b["name"]) and b not in exact + starts]
+        return exact + starts + inside
+
+    def _pick_typed(self, e=None):
+        if e is not None and e.keysym in ("Return", "Up", "Down", "Left", "Right", "Escape", "Tab"):
+            return
+        m = self._match_brawlers(self.pick_var.get())
+        names = [b["name"] for b in (m or sorted(self.brawlers, key=lambda b: b["name"].lower()))]
+        self.pick_cb.configure(values=names)
+        if self.pick_var.get().strip():
+            self.pick_hint.set(f"{len(m)} Treffer – Enter wählt „{m[0]['name']}“." if m
+                               else "Kein Brawler mit diesem Namen gefunden.")
+        else:
+            self.pick_hint.set("Name eintippen und Enter drücken – oder aus der Liste wählen.")
+
+    def pick_brawler(self, text):
+        m = self._match_brawlers(text)
+        if not m:
+            self.pick_hint.set("Kein Brawler mit diesem Namen gefunden.")
+            return
+        self.select_brawler(m[0])
+        self.pick_var.set(m[0]["name"])
+        self.pick_hint.set(f"✓ {m[0]['name']} ausgewählt.")
 
     def _btn_text(self, b):
         t = self.trophies.get(b["id"])
