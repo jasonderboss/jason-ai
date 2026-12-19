@@ -1,5 +1,5 @@
 {
-  "version": "1.13.3",
+  "version": "1.13.4",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Schneller: Zielvorhalt nutzt die gemessene Schleifenzeit statt fester ADB-Verzögerung, kürzere Eingabepausen, Anzeige Tempo (Bilder/s) im Status."
+  "notes": "Super = E, Hypercharge = Shift (getrennt). Neues Feld Hypercharge in den Einstellungen."
 }

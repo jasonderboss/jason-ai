@@ -28,7 +28,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.13.3"
+VERSION = "1.13.4"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -1208,7 +1208,7 @@ DEFAULT_SETTINGS = dict(serial=DEFAULT_SERIAL, mode=DEFAULT_MODE, range=0.22,
                         auto_start=True, adb_path="",
                         brawler_id=0, brawler_name="", brawler_class="", theme="dark",
                         b_sort=SORTS[0], player_tag="", api_key="", use_proxy=True, trophies={}, loadouts={}, control="adb", crop=[0, 0, 0, 0],
-                        k_up="w", k_left="a", k_down="s", k_right="d", k_super="shift+e", k_gadget="f", k_attack="space",
+                        k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift",
                         stats=dict(wins=0, losses=0, unknown=0), learn=True)
 
 
@@ -1437,7 +1437,7 @@ def find_yellow_button(img):
 # ----------------------------------------------------------------------------
 VK_NAMES = {"space": 0x20, "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "tab": 0x09, "enter": 0x0D,
             "esc": 0x1B, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27}
-DEFAULT_KEYS = dict(k_up="w", k_left="a", k_down="s", k_right="d", k_super="shift+e", k_gadget="f", k_attack="space")
+DEFAULT_KEYS = dict(k_up="w", k_left="a", k_down="s", k_right="d", k_super="e", k_gadget="f", k_attack="space", k_hyper="shift")
 STOP_KEY_VK = 0x77   # F8
 
 
@@ -1782,6 +1782,15 @@ class WinBackend:
         time.sleep(0.05)
         for vk in reversed(vks):
             self.api.key(vk, False)
+
+    def press_hyper(self):
+        vks = parse_combo(self.keys.get("k_hyper", ""))
+        if vks and self.can_input():
+            for vk in vks:
+                self.api.key(vk, True)
+            time.sleep(0.05)
+            for vk in reversed(vks):
+                self.api.key(vk, False)
 
     def press_gadget(self):
         vk = parse_key(self.keys["k_gadget"])
@@ -2206,6 +2215,7 @@ class Bot:
         self._prev_hp = None
         self._last_hp = {}
         self._bar_lost = None
+        self._last_hyper = 0.0
         self._dt = 0.0                  # gemessene Dauer eines Durchlaufs (geglättet)
         # Status für die Anzeige
         self.s = dict(connected=None, state="–", enemies=0, matches=0,
@@ -2225,6 +2235,7 @@ class Bot:
     def _reset_match(self):
         self.last_super = time.time()
         self._last_gadget = time.time()
+        self._last_hyper = time.time()
         self.tracker.reset()
         self._me_maxw = 0.0
         self._retreating = False
@@ -2682,6 +2693,10 @@ class Bot:
 
     def _use_special(self, img, size, now, dist, want, my_hp, t_hp, ax, ay, power):
         """Super und Gadget einsetzen, wenn sie bereit sind und die Lage passt."""
+        # Hypercharge (Taste im Fenster-Modus): nur im Kampf, ist die Taste nicht bereit, passiert nichts
+        if self.direct and self.use_super and now - self._last_hyper > 8 and dist < want * 1.4:
+            self.adb.press_hyper()
+            self._last_hyper = now
         # Super
         if self.use_super and now - self.last_super > 6:
             sup = self.tweak.get("sup", "enemy")
@@ -2786,8 +2801,10 @@ class App(tk.Tk):
         self.keyvars = {k: tk.StringVar(value=self.cfg.get(k) or DEFAULT_KEYS[k]) for k in DEFAULT_KEYS}
         if "k_attack" not in self.cfg and self.keyvars["k_gadget"].get() == "q":   # alte Standardwerte (1.12/1.13)
             self.keyvars["k_gadget"].set("f")
-        if self.keyvars["k_super"].get().strip().lower() == "e":      # Super braucht Shift und E zusammen
-            self.keyvars["k_super"].set("shift+e")
+        if self.keyvars["k_super"].get().strip().lower() == "shift+e":   # Shift ist die Hypercharge, E die Super
+            self.keyvars["k_super"].set("e")
+        if not self.cfg.get("k_hyper") and "k_hyper" not in self.cfg:
+            self.keyvars["k_hyper"].set("shift")
         cr = self.cfg.get("crop") or [0, 0, 0, 0]
         self.cropvars = [tk.StringVar(value=str(cr[i] if i < len(cr) else 0)) for i in range(4)]
         lo0 = self.cfg.get("loadouts") or {}
@@ -3279,7 +3296,8 @@ class App(tk.Tk):
         g = ttk.Frame(c2, style="Card.TFrame")
         g.pack(fill="x")
         names = [("k_up", "Hoch"), ("k_left", "Links"), ("k_down", "Runter"), ("k_right", "Rechts"),
-                 ("k_super", "Super"), ("k_gadget", "Gadget"), ("k_attack", "Angriff")]
+                 ("k_super", "Super"), ("k_gadget", "Gadget"), ("k_attack", "Angriff"),
+                 ("k_hyper", "Hypercharge")]
         for i, (k, label) in enumerate(names):
             r, c = divmod(i, 3)
             ttk.Label(g, text=label, style="Card.TLabel").grid(row=r, column=c * 2, sticky="w", padx=(0, 6), pady=3)
