@@ -1,5 +1,5 @@
 {
-  "version": "1.23.0",
+  "version": "1.24.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Neu: Selbsttest-Knopf (Status-Tab) prüft Fenster, Tasten, ADB, Dateien, Update-Server und Trophäen. Loadout-Dialog mit KI-Empfehlung für Gadget, Sternkraft und Ausrüstung."
+  "notes": "Neuer Modus Ranked (Modus selbst im Spiel wählen, Sieg/Niederlage per Bilderkennung, da Ranked keine Brawler-Trophäen ändert)."
 }

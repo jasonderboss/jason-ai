@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -135,6 +135,9 @@ MODES = {
     "Kopfgeld":           dict(range=0.26, aggr=0.40, super=True, tap=(0.20, 0.65)),
     "Heist":              dict(range=0.20, aggr=0.80, super=True, tap=(0.40, 0.65)),
     "Ausschalten":        dict(range=0.22, aggr=0.60, super=True, tap=(0.60, 0.65)),
+    # Ranked: wechselnde 3-gegen-3-Modi. Die Position in der Modus-Auswahl ist nicht festgelegt,
+    # deshalb wählst du Ranked selbst im Spiel (tap=None), der Bot spielt dann los.
+    "Ranked":             dict(range=0.22, aggr=0.50, super=True, tap=None),
 }
 
 # Brawler-Klassen -> (Kampfdistanz, Aggressivität).  Nur Richtwerte.
@@ -270,6 +273,13 @@ WISSEN_MECHANIK = [
     ("Heist", [
         "Ein Team verteidigt einen Safe, das andere greift an. Der Safe hat viel Leben, hält aber nur begrenzt aus.",
         "Als Angreifer: Mauern öffnen, Schaden auf den Safe bündeln. Als Verteidiger: Angreifer früh abfangen.",
+    ]),
+    ("Ranked", [
+        "Ranked besteht aus wechselnden 3-gegen-3-Modi (zum Beispiel Edelsteinjagd, Brawlball, Heist, Hot Zone, Ausschalten, Kopfgeld). Vor dem Match gibt es eine Auswahlphase, in der Brawler gebannt und gewählt werden.",
+        "Gewonnen oder verloren wird der Rang (Ranglisten-Punkte), nicht die Trophäen des Brawlers. Deshalb zählt die App Ranked-Matches über die Bilderkennung (Sieg/Niederlage-Bildschirm).",
+        "In Ranked gilt: Teamplay vor Heldentaten. Nicht alleine gegen mehrere Gegner laufen, Leben und Super mit dem Team abstimmen, Fehler kosten Rang.",
+        "Banne und wähle nach Karte und Modus: Brawler, die auf dieser Karte oft stark sind, und solche, die zu den Teamkameraden passen. Der Bot kann diese Auswahl nicht bedienen, das machst du selbst.",
+        "Das Gehirn lernt Ranked-Matches wie alle anderen Matches des Brawlers mit. Wer Ranked ernst spielt, lässt den Bot besser vorher in normalen Modi üben.",
     ]),
     ("Ausschalten", [
         "Zwei Runden, jeder Brawler hat ein Leben. Wer das gegnerische Team komplett besiegt, gewinnt die Runde.",
@@ -3429,7 +3439,10 @@ class Bot:
                 rep("Match läuft bereits", True, "Der Bot übernimmt direkt")
             elif state == "menu":
                 rep("Lobby erkannt", True)
-                if self.mode != DEFAULT_MODE:
+                if self.mode != DEFAULT_MODE and MODES[self.mode].get("tap") is None:
+                    rep(f"Modus {self.mode}", True,
+                        "Bitte den Modus selbst im Spiel auswählen (inkl. Brawler-Wahl/Bann). Der Bot startet danach")
+                elif self.mode != DEFAULT_MODE:
                     p = MODES[self.mode]
                     self.adb.tap(*self.pt(MODE_BUTTON, (w, h)))
                     time.sleep(1.5)
@@ -4469,7 +4482,7 @@ class App(tk.Tk):
         self.wtext.configure(state="disabled")
         n_f = sum(len(f) for _t, f in WISSEN_MECHANIK)
         self.wissen_head.set(f"Die KI kennt {n_f} Spielregeln, {len(WISSEN_KLASSEN)} Klassen, {len(WISSEN_BRAWLER)} "
-                             f"Brawler-Steckbriefe und 6 Modi. Davon wirken Klasse, Brawler und Kampflagen direkt im Verhalten.")
+                             f"Brawler-Steckbriefe und 7 Modi. Davon wirken Klasse, Brawler und Kampflagen direkt im Verhalten.")
         info = wissen_brawler_info(self.brawler_name)
         self.wissen_me.set(f"Dein Brawler {self.brawler_name}: {info[0]} {info[1]}" if info and self.brawler_name else
                            (f"Dein Brawler {self.brawler_name}: noch kein eigener Steckbrief, die KI nutzt die Klasse "
@@ -5168,12 +5181,15 @@ class App(tk.Tk):
         self.ping_ms = ms
 
     def _trophy_ready(self):
+        if self.mode_var.get() == "Ranked":              # Ranked verändert keine Brawler-Trophäen: Bilderkennung nutzen
+            return False
         return bool(self.trophy_result.get() and self.player_tag.strip() and self.api_key.strip() and self.brawler_id)
 
     def _trophy_match_start(self):
         """Match beginnt: Trophäen-Stand des Brawlers als Ausgangswert holen (im Hintergrund)."""
         if not self._trophy_ready() or self._tpending > 0:
-            if self.trophy_result.get() and not self._trophy_ready() and not self._tnote:
+            if self.trophy_result.get() and not self._trophy_ready() and not self._tnote \
+                    and self.mode_var.get() != "Ranked":
                 self._tnote = True
                 self.log("Hinweis: Siegerkennung per Trophäen braucht API-Schlüssel, Spielertag und gewählten Brawler "
                          "(Brawler → Trophäen laden). Bis dahin zählt die Bilderkennung.")
