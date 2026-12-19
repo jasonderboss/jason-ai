@@ -1,5 +1,5 @@
 {
-  "version": "1.40.0",
+  "version": "1.41.0",
   "download": "https://raw.githubusercontent.com/jasonderboss/jason-ai/main/jason_ai.py",
-  "notes": "Würfel in der rechten unteren Ecke werden erkannt. Wenn BlueStacks nicht vorne ist, holt der Bot es zurück. Wenn die Tasten nicht ankommen, sendet er sie neu und schreibt es ins Protokoll."
+  "notes": "Gegner-Stil: Die KI erkennt, ob ein Gegner Nahkämpfer, Mittelstrecke oder Fernkämpfer ist, und lernt pro Stil, wie sie ihn kontert."
 }

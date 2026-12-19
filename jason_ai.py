@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.40.0"
+VERSION = "1.41.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -2058,6 +2058,53 @@ def tactic_state(dr, my_hp, t_hp, ammo, n_close):
     return f"{d}{h}{t}{n}"
 
 
+ENEMY_STYLES = {"nah": "Nahkämpfer", "mittel": "Mittelstrecke", "fern": "Fernkämpfer"}
+STYLE_NEAR, STYLE_FAR = 4.5, 7.5          # Felder: so weit ist der Gegner im Mittel, wenn er mich trifft
+
+
+def enemy_style(hits):
+    """Schätzt den Kampfstil eines Gegners aus den Entfernungen (in Feldern), aus denen er mich getroffen hat.
+    Braucht mindestens 2 Treffer. Gibt 'nah', 'mittel', 'fern' oder None zurück."""
+    if not hits or len(hits) < 2:
+        return None
+    h = sorted(hits[-12:])
+    med = h[len(h) // 2] if len(h) % 2 else 0.5 * (h[len(h) // 2 - 1] + h[len(h) // 2])
+    return "nah" if med <= STYLE_NEAR else "fern" if med >= STYLE_FAR else "mittel"
+
+
+def style_key(style, cls):
+    return f"@{style}/{cls or '?'}" if style else None
+
+
+def _style_rules(cls, style):
+    """Konter-Vorwissen: gegen wen will ich ran, gegen wen Abstand halten? (schwache Startwerte)"""
+    short = cls in ("Tank", "Assassin")
+    long_ = cls in ("Sniper", "Marksman", "Artillery", "Thrower")
+    rules = {}
+    for d in (0, 1):
+        for h in (0, 1, 2):
+            for t in (0, 1):
+                for n in (0, 1):
+                    r = {}
+                    if h >= 1:
+                        if style == "fern":
+                            if short:
+                                r[1], r[2] = 0.22, -0.15            # Fernkämpfer lässt man nicht schießen: ran
+                            elif not long_:
+                                r[1] = 0.10
+                            else:
+                                r[2] = -0.05
+                        elif style == "nah":
+                            if long_:
+                                r[2], r[1] = 0.22, -0.18            # Nahkämpfer nicht ranlassen
+                            elif not short:
+                                r[2], r[1] = 0.10, -0.06
+                    if h == 0 and style == "nah":
+                        r[3] = 0.15
+                    rules[f"{d}{h}{t}{n}"] = r
+    return rules
+
+
 def tactic_label(state):
     d, h, t, n = (int(c) for c in state)
     return (f"Gegner {('nah', 'weiter weg')[d]} · Leben {('niedrig', 'mittel', 'hoch')[h]} · "
@@ -3119,6 +3166,16 @@ class Brain:
                         tb[str(a_)] = [3, 3.0 * mu]
                     if acts:
                         tb.setdefault("0", [3, 0.0])
+            for sty in ENEMY_STYLES:
+                sk = style_key(sty, cls)
+                if sk not in sd:
+                    sd[sk] = 1
+                    if not self.data.get("tact", {}).get(sk):
+                        for st_, acts in _style_rules(cls or "", sty).items():
+                            for a_, mu in acts.items():
+                                tb = self._tq(sk, st_)
+                                tb[str(a_)] = [3, 3.0 * mu]
+                                tb.setdefault("0", [3, 0.0])
             if name in sd:
                 return
             sd[name] = 1
@@ -3132,7 +3189,7 @@ class Brain:
                 if acts:
                     tb.setdefault("0", [4, 0.0])
 
-    def tact_value(self, name, state, a, mode=None):
+    def tact_value(self, name, state, a, mode=None, style=None):
         """Geschätzter Wert einer Haltung. Bei wenig Daten zieht er Richtung Modus-Erfahrung, dann Richtung
         Durchschnitt über alle Brawler (Brawler > Modus > alle)."""
         n, sm = self._tq(name, state).get(str(a), [0, 0.0])
@@ -3144,26 +3201,32 @@ class Brain:
             if mn:
                 pm = (ms + 2.0 * pm) / (mn + 2.0)
                 extra = min(mn, 12) / 2.0           # viel Modus-Erfahrung zählt, auch wenn der Brawler neu ist
+        if style:
+            yn, ys = self._tq(style, state).get(str(a), [0, 0.0])
+            if yn:
+                pm = (ys + 2.0 * pm) / (yn + 2.0)   # Erfahrung gegen diesen Gegnerstil
+                extra += min(yn, 12) / 2.0
         return (sm + 2.0 * pm) / (n + 2.0), n + extra
 
-    def tact_choose(self, name, state, allowed, rnd=random, mode=None):
+    def tact_choose(self, name, state, allowed, rnd=random, mode=None, style=None):
         with self.mlock:
             tot = sum(self._tq(name, state).get(str(a), [0, 0.0])[0] for a in allowed)
             eps = min(0.6, max(0.05, 0.25 / (1.0 + tot / 15.0)) * self.meta()["explore"])   # anfangs viel ausprobieren, später kaum noch; bei Stillstand wieder mehr
             if len(allowed) > 1 and rnd.random() < eps:
                 return rnd.choice(allowed)
-            best, bv = 0, self.tact_value(name, state, 0, mode)[0]
+            best, bv = 0, self.tact_value(name, state, 0, mode, style)[0]
             for a in allowed:
                 if a == 0:
                     continue
-                v, n = self.tact_value(name, state, a, mode)
+                v, n = self.tact_value(name, state, a, mode, style)
                 if n >= 3 and v > bv + 0.03:                     # nur wenn deutlich besser als "normal"
                     best, bv = a, v
             return best
 
-    def tact_update(self, name, state, a, r, mode=None):
+    def tact_update(self, name, state, a, r, mode=None, style=None):
         with self.mlock:
-            for key in ((name, "*", "#" + mode) if mode else (name, "*")):
+            keys = ((name, "*", "#" + mode) if mode else (name, "*")) + ((style,) if style else ())
+            for key in keys:
                 cell = self._tq(key, state).setdefault(str(a), [0, 0.0])
                 cell[0] += 1
                 cell[1] += float(r)
@@ -3597,6 +3660,7 @@ class Bot:
         self._last_post = 0.0
         self._nofocus_t = None
         self._nofocus_logged = False
+        self._style_logged = set()
         self._blk_ev = []
         self._last_recover = 0.0
         self.pro_use = True
@@ -3665,6 +3729,7 @@ class Bot:
         self._gas = None
         self._cube_goal = None            # (wx, wy, seit, beste_Distanz)
         self._cube_skip = []              # unerreichbare Würfel: (wx, wy, bis)
+        self._style_logged = set()
         self._cubes_n = 0
         self._tw = None
         self._ctx = []
@@ -3830,7 +3895,7 @@ class Bot:
         dth = m["deaths"] - tw["m0"][2]
         r = max(-1.5, min(1.5, dd - 1.2 * tk - 0.5 * dth))
         try:
-            self.brain.tact_update(tw["name"], tw["s"], tw["a"], r, tw.get("mode"))
+            self.brain.tact_update(tw["name"], tw["s"], tw["a"], r, tw.get("mode"), tw.get("style"))
         except Exception:
             return
         m["plays"].append([tw["s"], tw["a"], round(r, 2)])
@@ -3839,9 +3904,9 @@ class Bot:
         if dth > 0:                               # der Zug davor war wohl mitschuld
             prev = m["plays"][-2] if len(m["plays"]) >= 2 else None
             if prev:
-                self.brain.tact_update(tw["name"], prev[0], prev[1], -0.4, tw.get("mode"))
+                self.brain.tact_update(tw["name"], prev[0], prev[1], -0.4, tw.get("mode"), tw.get("style"))
 
-    def _tactic(self, now, dist, want, my_hp, t_hp, n_close):
+    def _tactic(self, now, dist, want, my_hp, t_hp, n_close, style=None):
         """Wählt für ca. 1,4 s eine Haltung (0 normal, 1 nachsetzen, 2 Abstand, 3 Rückzug)."""
         if not self.learn:
             return 0
@@ -3857,10 +3922,10 @@ class Bot:
         if my_hp < 0.75:
             allowed.append(3)
         try:
-            a = self.brain.tact_choose(name, st, allowed, mode=self.mode)
+            a = self.brain.tact_choose(name, st, allowed, mode=self.mode, style=style)
         except Exception:
             a = 0
-        self._tw = dict(t=now, s=st, a=a, name=name, mode=self.mode, m0=(self._m["dealt"], self._m["taken"], self._m["deaths"]))
+        self._tw = dict(t=now, s=st, a=a, name=name, mode=self.mode, style=style, m0=(self._m["dealt"], self._m["taken"], self._m["deaths"]))
         self._m["st"][a] += 1
         return a
 
@@ -4453,6 +4518,11 @@ class Bot:
         if self._prev_hp is not None and my_hp < self._prev_hp - 0.02:
             self._m["taken"] += self._prev_hp - my_hp
             self._dmg.append((now, self._prev_hp - my_hp))
+            src_ = [t_ for t_ in tracks if not t_.get("static")]
+            if src_:                                         # Treffer dem nächsten Gegner zuschreiben: aus welcher Entfernung?
+                s0 = min(src_, key=lambda t_: math.hypot(*t_["pos"]))
+                s0.setdefault("hits", []).append(math.hypot(*s0["pos"]) / (w / TILES_ON_SCREEN))
+                del s0["hits"][:-12]
             if now - self._hit_t > 0.5:                      # getroffen: Richtung wechseln, Ausweichen verstärken
                 self._hit_t = now
                 self._strafe = (-self._strafe[0], now + random.uniform(0.5, 0.9))
@@ -4519,7 +4589,12 @@ class Bot:
         elif my_hp < retreat_hp or (n_close >= 2 and my_hp < 0.6):
             self._retreating = True
         pressing = (not self._retreating) and t_hp < g["press"] and my_hp > 0.45
-        stance = self._tactic(now, dist, want, my_hp, t_hp, n_close)
+        sty = enemy_style(tgt.get("hits"))                       # wie kämpft das Ziel? (aus den Entfernungen seiner Treffer)
+        if sty and tgt["id"] not in self._style_logged:
+            self._style_logged.add(tgt["id"])
+            self.log(f"Gegner-Stil erkannt: {ENEMY_STYLES[sty]}")
+        self.s["estyle"] = ENEMY_STYLES.get(sty, "noch unbekannt")
+        stance = self._tactic(now, dist, want, my_hp, t_hp, n_close, style_key(sty, self.brawler_class))
         if stance == 1 and my_hp > 0.3:                       # nachsetzen
             self._retreating = False
             pressing = True
@@ -4529,6 +4604,10 @@ class Bot:
             self._retreating = True
         aggr = min(1.0, aggr_g + (0.35 if pressing else 0.0))
         band = want * (0.75 if pressing else 1.3 if stance == 2 else 1.0)
+        if sty == "nah" and self.brawler_class not in ("Tank", "Assassin"):
+            band *= 1.15                                         # Nahkämpfer nicht ranlassen
+        elif sty == "fern":
+            band *= 0.88                                         # Fernkämpfer: enger ran
         self._ctx.append(dict(t=now, hp=my_hp, nc=n_close, dr=dist / max(1.0, want), am=self._ammo,
                               ret=bool(self._retreating), gas=bool(gas and gas["inside"]), st=stance))
         if len(self._ctx) > 60:
@@ -5235,7 +5314,7 @@ class App(tk.Tk):
         group("Spiel", [("mode", "Modus"), ("brawler", "Brawler"), ("enemies", "Gegner sichtbar"),
                         ("matches", "Matches gespielt"), ("hp", "Leben (ich / Ziel)"), ("wins", "Siege"), ("losses", "Niederlagen"),
                         ("rate", "Siegquote"), ("unk", "Ergebnis unklar"), ("time", "Laufzeit")])
-        group("Details", [("action", "Letzte Aktion"), ("error", "Letzter Fehler"),
+        group("Details", [("action", "Letzte Aktion"), ("estyle", "Gegner-Stil"), ("error", "Letzter Fehler"),
                           ("version", "Version")])
         row = ttk.Frame(self.tab_status)
         row.pack(fill="x")
@@ -7020,6 +7099,7 @@ class App(tk.Tk):
         else:
             put("ms", "–")
         put("action", s.get("action", "–"))
+        put("estyle", s.get("estyle", "–") if running else "–")
         err = s.get("error", "–")
         put("error", err, P["err"] if err not in ("–", "") else P["muted"])
         put("version", VERSION)
