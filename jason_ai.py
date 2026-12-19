@@ -29,7 +29,7 @@ from tkinter import ttk, messagebox, simpledialog, filedialog
 import cv2
 import numpy as np
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # keine flackernden Konsolenfenster
 
 # ----------------------------------------------------------------------------
@@ -3166,7 +3166,7 @@ class App(tk.Tk):
             self.iconbitmap(os.path.join(os.path.dirname(os.path.abspath(__file__)), "jason_ai.ico"))
         except Exception:
             pass
-        self.geometry("690x960")
+        self.geometry("690x990")
         self.minsize(640, 760)
         self.cfg = load_settings()
         self.theme = self.cfg.get("theme") if self.cfg.get("theme") in THEMES else "dark"
@@ -3254,7 +3254,7 @@ class App(tk.Tk):
         st.configure("Title.TLabel", background=P["bg"], foreground=P["fg"], font=("Segoe UI", 19, "bold"))
         st.configure("H2.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 11, "bold"))
         st.configure("Big.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 15, "bold"))
-        st.configure("Tile.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 20, "bold"))
+        st.configure("Tile.TLabel", background=P["card"], foreground=P["fg"], font=("Segoe UI", 16, "bold"))
         st.configure("TileCap.TLabel", background=P["card"], foreground=P["muted"], font=("Segoe UI", 9))
         st.configure("Banner.TFrame", background=P["accent"])
         st.configure("Banner.TLabel", background=P["accent"], foreground="#ffffff", font=("Segoe UI", 10, "bold"))
@@ -3369,11 +3369,11 @@ class App(tk.Tk):
             pass
 
     # ---- Aufbau ---------------------------------------------------------------
-    def card(self, parent, title=None, pady=(0, 10), fill="x", expand=False):
-        outer = ttk.Frame(parent, style="Card.TFrame", padding=14)
+    def card(self, parent, title=None, pady=(0, 8), fill="x", expand=False):
+        outer = ttk.Frame(parent, style="Card.TFrame", padding=(14, 10))
         outer.pack(fill=fill, expand=expand, pady=pady)
         if title:
-            ttk.Label(outer, text=title, style="H2.TLabel").pack(anchor="w", pady=(0, 8))
+            ttk.Label(outer, text=title, style="H2.TLabel").pack(anchor="w", pady=(0, 6))
         return outer
 
     def _box(self, parent, size):
@@ -3433,9 +3433,9 @@ class App(tk.Tk):
     def _build_control_tab(self):
         t1 = self._page("Steuerung")
 
-        tiles = ttk.Frame(t1, style="Card.TFrame", padding=(10, 10))
-        tiles.pack(fill="x", pady=(0, 10))
-        self.tile_vars, self.tile_lbls = {}, {}
+        tiles = ttk.Frame(t1, style="Card.TFrame", padding=(10, 6))
+        tiles.pack(fill="x", pady=(0, 8))
+        self.tile_vars, self.tile_lbls, self.tile_caps = {}, {}, {}
         for i, (key, cap) in enumerate([("wins", "Siege"), ("losses", "Niederlagen"),
                                         ("rate", "Siegquote"), ("ping", "Ping")]):
             tiles.columnconfigure(i, weight=1, uniform="tile")
@@ -3444,18 +3444,58 @@ class App(tk.Tk):
             self.tile_vars[key] = tk.StringVar(value="–")
             lbl = ttk.Label(f, textvariable=self.tile_vars[key], style="Tile.TLabel")
             lbl.pack()
-            ttk.Label(f, text=cap, style="TileCap.TLabel").pack()
+            self.tile_caps[key] = ttk.Label(f, text=cap, style="TileCap.TLabel")
+            self.tile_caps[key].pack()
             self.tile_lbls[key] = lbl
 
+        # Live-Anzeige: was macht der Bot gerade?
+        live = ttk.Frame(t1, style="Card.TFrame", padding=(14, 8))
+        live.pack(fill="x", pady=(0, 8))
+        live.columnconfigure(0, weight=1)
+        self.live_state = tk.StringVar(value="■ Gestoppt")
+        self.live_action = tk.StringVar(value="Erst „Bereit machen“, dann „Start“.")
+        self.live_state_lbl = ttk.Label(live, textvariable=self.live_state, style="Card.TLabel",
+                                        font=("Segoe UI", 14, "bold"))
+        self.live_state_lbl.grid(row=0, column=0, sticky="w")
+        ttk.Label(live, textvariable=self.live_action, style="CardMuted.TLabel", wraplength=300,
+                  justify="left").grid(row=1, column=0, sticky="w", pady=(2, 0))
+        self.live_vars = {}
+        mini = ttk.Frame(live, style="Card.TFrame")
+        mini.grid(row=0, column=1, rowspan=2, sticky="e")
+        for i, (key, cap) in enumerate((("hp", "Leben"), ("ammo", "Munition"), ("fps", "Tempo"))):
+            f = ttk.Frame(mini, style="Card.TFrame")
+            f.grid(row=0, column=i, padx=(14, 0))
+            self.live_vars[key] = tk.StringVar(value="–")
+            ttk.Label(f, textvariable=self.live_vars[key], style="Card.TLabel",
+                      font=("Segoe UI", 12, "bold")).pack()
+            ttk.Label(f, text=cap, style="TileCap.TLabel").pack()
+
         c1 = self.card(t1, "1 · Verbindung")
-        row = ttk.Frame(c1, style="Card.TFrame")
+        seg = ttk.Frame(c1, style="Card.TFrame")
+        seg.pack(fill="x", pady=(0, 8))
+        self.btn_ctl_win = ttk.Button(seg, text="Fenster-Steuerung (empfohlen)",
+                                      command=lambda: self.set_control("win"))
+        self.btn_ctl_win.pack(side="left", expand=True, fill="x", padx=(0, 4))
+        self.btn_ctl_adb = ttk.Button(seg, text="ADB", command=lambda: self.set_control("adb"))
+        self.btn_ctl_adb.pack(side="left", expand=True, fill="x", padx=(4, 0))
+        self.win_box = ttk.Frame(c1, style="Card.TFrame")
+        ttk.Label(self.win_box, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "Direktsteuerung per Tastatur und Maus. BlueStacks sichtbar lassen, F8 stoppt.")).pack(anchor="w")
+        wrow = ttk.Frame(self.win_box, style="Card.TFrame")
+        wrow.pack(fill="x", pady=(6, 0))
+        ttk.Button(wrow, text="Fenster testen", command=self.window_test).pack(
+            side="left", expand=True, fill="x", padx=(0, 4))
+        ttk.Button(wrow, text="Tasten anpassen", command=lambda: self.tabs.select(4)).pack(
+            side="left", expand=True, fill="x", padx=(4, 0))
+        self.adb_box = ttk.Frame(c1, style="Card.TFrame")
+        row = ttk.Frame(self.adb_box, style="Card.TFrame")
         row.pack(fill="x")
         ttk.Entry(row, textvariable=self.serial).pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="Prüfen", command=self.check_connection).pack(side="left", padx=(8, 0))
         ttk.Button(row, text="ADB wählen …", command=self.select_adb).pack(side="left", padx=(8, 0))
-        ttk.Label(c1, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
-            "BlueStacks: Zahnrad → Erweitert → ADB einschalten."
-            )).pack(anchor="w", pady=(6, 0))
+        ttk.Label(self.adb_box, style="CardMuted.TLabel", wraplength=560, justify="left", text=(
+            "BlueStacks: Zahnrad → Erweitert → ADB einschalten.")).pack(anchor="w", pady=(6, 0))
+        self._show_control_box()
 
         c2 = self.card(t1, "2 · Spiel")
         g = ttk.Frame(c2, style="Card.TFrame")
@@ -3487,8 +3527,10 @@ class App(tk.Tk):
         self.pick_cb.bind("<Return>", lambda e: self.pick_brawler(self.pick_var.get()))
         self.pick_cb.bind("<<ComboboxSelected>>", lambda e: self.pick_brawler(self.pick_var.get()))
         self.pick_hint = tk.StringVar(value="")
-        ttk.Label(g, textvariable=self.pick_hint, style="CardMuted.TLabel").grid(
-            row=3, column=1, columnspan=2, sticky="w", pady=(2, 0))
+        hint_lbl = ttk.Label(g, textvariable=self.pick_hint, style="CardMuted.TLabel")
+        hint_lbl.grid(row=3, column=1, columnspan=2, sticky="w", pady=(2, 0))
+        hint_lbl.grid_remove()
+        self.pick_hint.trace_add("write", lambda *a: hint_lbl.grid() if self.pick_hint.get() else hint_lbl.grid_remove())
 
         c3 = self.card(t1, "3 · Verhalten")
         r = ttk.Frame(c3, style="Card.TFrame")
@@ -3749,7 +3791,21 @@ class App(tk.Tk):
         except Exception as e:
             self.log(f"✗ Fehler-Paket fehlgeschlagen: {e}")
 
+    def set_control(self, kind):
+        if self.control.get() != kind:
+            self.control.set(kind)
+            self.on_control()
+
+    def _show_control_box(self):
+        win = self.control.get() == "win"
+        self.adb_box.pack_forget()
+        self.win_box.pack_forget()
+        (self.win_box if win else self.adb_box).pack(fill="x")
+        self.btn_ctl_win.configure(style="SegOn.TButton" if win else "Seg.TButton")
+        self.btn_ctl_adb.configure(style="Seg.TButton" if win else "SegOn.TButton")
+
     def on_control(self):
+        self._show_control_box()
         if self.control.get() == "win":
             threading.Thread(target=lambda: ensure_mss(self.log), daemon=True).start()
             self.log("Steuerung: Fenster (Tastatur/Maus). F8 stoppt den Bot.")
@@ -3808,9 +3864,10 @@ class App(tk.Tk):
             anchor="w", pady=(12, 4))
         ttk.Entry(c2, textvariable=self.update_url).pack(fill="x")
 
-        ttk.Label(t3, style="Muted.TLabel", wraplength=560, justify="left", text=(
-            "Hinweis: Supercell verbietet Bots in den Nutzungsbedingungen. "
-            "Dein Account kann gesperrt werden.")).pack(anchor="w", pady=(4, 0))
+        hn = self.card(t3, "Hinweis", pady=(0, 0))
+        ttk.Label(hn, style="CardMuted.TLabel", wraplength=540, justify="left", text=(
+            "Supercell verbietet Bots in den Nutzungsbedingungen. Dein Account kann gesperrt werden. "
+            "Am sichersten testest du mit einem Zweitaccount.")).pack(anchor="w")
 
     # ---- Hilfsfunktionen -------------------------------------------------
     def log(self, msg):
@@ -4625,12 +4682,36 @@ class App(tk.Tk):
         ptxt = f"{ms} ms" if ms is not None else "–"
         pcol = P["muted"] if ms is None else (P["ok"] if ms < 150 else (P["warn"] if ms < 400 else P["err"]))
         put("ping", ptxt, pcol)
-        self.ping_lbl.configure(text=f"Ping {ptxt}" if c else "", foreground=pcol)
+        self.ping_lbl.configure(text=f"Ping {ptxt}" if (c and self.control.get() == "adb") else "", foreground=pcol)
         for k, v in (("wins", str(w_)), ("losses", str(l_)), ("rate", rate), ("ping", ptxt)):
             self.tile_vars[k].set(v)
         self.tile_lbls["wins"].configure(foreground=P["ok"] if w_ else P["fg"])
         self.tile_lbls["losses"].configure(foreground=P["err"] if l_ else P["fg"])
         self.tile_lbls["ping"].configure(foreground=pcol if ms is not None else P["fg"])
+        fps0 = s.get("fps")
+        if self.control.get() == "win":                 # im Fenster-Modus zeigt die Kachel das Tempo statt den ADB-Ping
+            self.tile_caps["ping"].configure(text="Bilder / s")
+            self.tile_vars["ping"].set(f"{fps0:.0f}" if running and fps0 else "–")
+            self.tile_lbls["ping"].configure(foreground=P["fg"])
+        else:
+            self.tile_caps["ping"].configure(text="Ping")
+        # Live-Karte
+        if running:
+            self.live_state.set("⏸ Pausiert" if b.paused else "▶ Läuft")
+            self.live_state_lbl.configure(foreground=P["warn"] if b.paused else P["ok"])
+            self.live_action.set(s.get("action") or "–")
+        else:
+            self.live_state.set("■ Gestoppt")
+            self.live_state_lbl.configure(foreground=P["muted"])
+            self.live_action.set("Erst „Bereit machen“, dann „Start“.")
+        self.live_vars["hp"].set(f"{int(mh * 100)} %" if (running and mh is not None) else "–")
+        am = s.get("ammo")
+        if running and am is not None:
+            n = max(0, min(3, int(round(am))))
+            self.live_vars["ammo"].set("●" * n + "○" * (3 - n))
+        else:
+            self.live_vars["ammo"].set("–")
+        self.live_vars["fps"].set(f"{fps0:.0f}/s" if running and fps0 else "–")
         st = s.get("started")
         if running and st:
             t = int(time.time() - st)
